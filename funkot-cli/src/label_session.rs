@@ -538,7 +538,7 @@ pub fn music_end_bar(
     let mut reference = typical.clone();
     reference.sort_by(|a, b| a.partial_cmp(b).expect("flux values are finite"));
     let reference = reference[reference.len() / 2];
-    if !(reference > 0.0) {
+    if reference.is_nan() || reference <= 0.0 {
         return None;
     }
     let threshold = reference * 10f64.powf(END_BEAT_ONSET_DB / 20.0);
@@ -2397,7 +2397,7 @@ mod tests {
             samples.push(v);
         }
         let silence = (bar * silence_bars).round() as usize;
-        samples.extend(std::iter::repeat(0.0).take(silence * 2));
+        samples.extend(std::iter::repeat_n(0.0, silence * 2));
     }
 
     #[test]

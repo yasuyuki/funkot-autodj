@@ -90,8 +90,8 @@ pub fn self_similarity_matrix(feats: &[Vec<f64>]) -> Vec<Vec<f64>> {
 /// Foote checkerboard-kernel novelty over an SSM. `half_width` bars each
 /// side; `0.0` where there is not enough context on either side (edges).
 ///
-/// For each candidate boundary `i`, sums same-side similarity (before-before
-/// + after-after) minus cross-side similarity (before-after), i.e. a
+/// For each candidate boundary `i`, sums same-side similarity
+/// (before-before + after-after) minus cross-side similarity (before-after), i.e. a
 /// same-minus-different-neighborhood score — independent of whether the SSM
 /// values themselves are high or low, only whether they *change* at `i`.
 pub fn checkerboard_novelty(ssm: &[Vec<f64>], half_width: usize) -> Vec<f64> {

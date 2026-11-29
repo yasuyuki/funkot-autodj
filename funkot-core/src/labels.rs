@@ -39,6 +39,8 @@
 //! additionally includes a DJ mix lead-in that is not a fixed offset from
 //! the boundary). Compare against `TrackAnalysis::outro_structure_bars`
 //! instead — see `eval_sections.rs`.
+// The format example above shows the TSV header with its real tab separators.
+#![allow(clippy::tabs_in_doc_comments)]
 
 use std::fs;
 use std::path::Path;

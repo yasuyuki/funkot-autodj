@@ -2171,8 +2171,7 @@ fn pick_outro_full_drop(feats: &[BarFeat]) -> Option<SectionEstimate> {
             let after_med = after_vals[after_vals.len() / 2];
             let rel = after_med / far_med.max(1e-9);
             if after_med >= enter * 0.9
-                && rel >= OUTRO_MID_PLATEAU_FRAC_LO
-                && rel < OUTRO_MID_PLATEAU_FRAC_HI
+                && (OUTRO_MID_PLATEAU_FRAC_LO..OUTRO_MID_PLATEAU_FRAC_HI).contains(&rel)
             {
                 continue;
             }
@@ -2306,6 +2305,7 @@ fn pick_section_bars(feats: &[BarFeat]) -> SectionEstimate {
 ///    with a spectral shout at 47–48 while RMS barely moves, then a quieter
 ///    mid-main at 64 that would otherwise win as a long tension/fill cue.
 /// 3. {64,80,96} long cues (Love & Joy needs 64 here when 48 is clean).
+///
 /// Without 64 on this path, a post-drop midband rebuild at 80 can false-trigger
 /// on true 64-bar intros. The medium-48 path stays stricter than {64,80,96} so
 /// mild mid-intro layer adds do not steal those lengths.
@@ -2547,12 +2547,8 @@ fn ratio_anomaly_peak(feats: &[BarFeat], c: usize) -> f64 {
         .filter(|&i| i > 1 && i + 1 < feats.len())
         .map(|i| {
             let mut neigh = Vec::with_capacity(4);
-            for j in i.saturating_sub(2)..i {
-                neigh.push(feats[j].midhigh_ratio);
-            }
-            for j in (i + 1)..(i + 3).min(feats.len()) {
-                neigh.push(feats[j].midhigh_ratio);
-            }
+            neigh.extend(feats[i.saturating_sub(2)..i].iter().map(|f| f.midhigh_ratio));
+            neigh.extend(feats[(i + 1)..(i + 3).min(feats.len())].iter().map(|f| f.midhigh_ratio));
             if neigh.is_empty() {
                 return 0.0;
             }

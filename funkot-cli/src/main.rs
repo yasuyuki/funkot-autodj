@@ -568,7 +568,7 @@ impl TransitionPlayGate {
     /// `transition_offsets`: frame indices within this chunk where a transition starts.
     fn process(&mut self, stereo: &mut [f32], n_frames: usize, transition_offsets: &[usize]) {
         for i in 0..n_frames {
-            if transition_offsets.iter().any(|&o| o == i) {
+            if transition_offsets.contains(&i) {
                 self.play_left = self.play_left.max(self.clip_len);
             }
             let l = stereo[i * 2];
@@ -703,6 +703,7 @@ mod transition_play_gate_tests {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_render(
     options: EngineOptions,
     playlist: Vec<PathBuf>,
@@ -804,7 +805,7 @@ fn run_render(
         }
     }
 
-    fn short_name_from_path(path: &PathBuf) -> String {
+    fn short_name_from_path(path: &Path) -> String {
         let stem = path
             .file_stem()
             .and_then(|s| s.to_str())
@@ -823,8 +824,8 @@ fn run_render(
         }
         if i > 0 {
             let rest = &s[i..];
-            if rest.starts_with('.') {
-                s = rest[1..].trim_start();
+            if let Some(after_dot) = rest.strip_prefix('.') {
+                s = after_dot.trim_start();
             } else if rest.starts_with(' ') {
                 s = rest.trim_start();
             }
@@ -1124,6 +1125,7 @@ fn run_render(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_live(
     mut options: EngineOptions,
     playlist: Vec<PathBuf>,
@@ -1304,7 +1306,7 @@ fn run_live(
         let _raw_guard = RawModeGuard;
         let mut agg = MultiPressAggregator::new();
         while !stop_keys.load(Ordering::SeqCst) {
-            let poll_ms = MULTI_PRESS_WINDOW.as_millis().min(50).max(10) as u64;
+            let poll_ms = MULTI_PRESS_WINDOW.as_millis().clamp(10, 50) as u64;
             match event::poll(Duration::from_millis(poll_ms)) {
                 Ok(true) => match event::read() {
                     Ok(Event::Key(key)) => {
@@ -2617,6 +2619,7 @@ fn send_prefetch_requests(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_label_sections_interactive(
     playlist: &[PathBuf],
     hashes: &[String],

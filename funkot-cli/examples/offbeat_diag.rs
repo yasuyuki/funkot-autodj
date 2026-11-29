@@ -140,7 +140,7 @@ fn stats(values: &[f64]) -> (f64, f64, f64) {
     let min = sorted[0];
     let max = sorted[sorted.len() - 1];
     let mid = sorted.len() / 2;
-    let median = if sorted.len() % 2 == 0 {
+    let median = if sorted.len().is_multiple_of(2) {
         (sorted[mid - 1] + sorted[mid]) / 2.0
     } else {
         sorted[mid]

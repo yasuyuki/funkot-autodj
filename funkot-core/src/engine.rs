@@ -382,6 +382,7 @@ pub fn align_next_entry_scored(
 ///
 /// Returns `(next_entry, prev_nudge_frames)` — the nudge skips a few frames of
 /// the previous deck when next cannot move earlier (intro already at head).
+#[allow(clippy::too_many_arguments)]
 pub fn align_next_entry_with_phase_hypotheses(
     prev_interleaved: &[f32],
     prev_start: u64,
@@ -2603,6 +2604,7 @@ pub fn refine_output_downbeat(
 /// - End-anchored outro: phase locked on the sparse **outro tail**, then walked
 ///   back `outro_bars`. May differ from the intro grid by ~0.5–1 beat;
 ///   [`align_next_entry_with_phase_hypotheses`] selects the better sync.
+#[allow(clippy::too_many_arguments)]
 pub fn prepare_output_markers(
     interleaved_stereo: &[f32],
     sample_rate: u32,
@@ -3094,7 +3096,7 @@ mod tests {
         );
         let bar_phase = (production.saturating_sub(fd_out) as f64 / bar).fract();
         assert!(
-            bar_phase < 0.01 || bar_phase > 0.99,
+            !(0.01..=0.99).contains(&bar_phase),
             "outro must land on intro bar line, frac={bar_phase:.4}"
         );
         let end_err_ms = (end_anchored as i64 - true_outro as i64).unsigned_abs() as f64 * 1000.0
