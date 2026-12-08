@@ -395,8 +395,8 @@ fn run() -> Result<(), String> {
         "schema": 1,
         "runtime": {"core_revision": std::hint::black_box(BUILD_PROVENANCE).strip_prefix("FUNKOT_REPLAY_CORE_REVISION:").and_then(|s| s.strip_suffix(":END")).filter(|s| !s.is_empty())},
         "executable_sha256": sha256_file(&std::env::current_exe().map_err(|e| e.to_string())?)?,
-        "core_source_sha256": format!("{:x}", Sha256::digest(include_bytes!("../src/engine.rs"))),
-        "driver_source_sha256": format!("{:x}", Sha256::digest(include_bytes!("manual_nav_acceptance.rs"))),
+        "core_source_sha256": hex(&Sha256::digest(include_bytes!("../src/engine.rs"))),
+        "driver_source_sha256": hex(&Sha256::digest(include_bytes!("manual_nav_acceptance.rs"))),
         "input": {"track_ids": [0, 1], "content_hashes": input_hashes},
         "engine_options": options,
         "local_tempo_at_request": local_tempo,
@@ -552,10 +552,12 @@ fn usage() -> &'static str {
 }
 
 fn sha256_file(path: &Path) -> Result<String, String> {
-    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let mut hash = Sha256::new();
-    std::io::copy(&mut file, &mut hash).map_err(|e| e.to_string())?;
-    Ok(format!("{:x}", hash.finalize()))
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    Ok(hex(&Sha256::digest(&bytes)))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg(test)]

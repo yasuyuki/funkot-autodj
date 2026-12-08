@@ -248,7 +248,7 @@ fn marker_for_delete(dir: &Directory, claim: &Claim) -> io::Result<Option<File>>
     };
     let hash = hash_file(&file)?;
     if !single_regular(&file)? || &identity(&file)? != expected || claim.output_marker_sha256.as_deref() != Some(hash.as_str())
-        || hash != format!("{:x}", Sha256::digest(marker_bytes(claim)?)) { return Err(invalid("output marker changed; retained")); }
+        || hash != crate::cache::hex_encode(&Sha256::digest(marker_bytes(claim)?)) { return Err(invalid("output marker changed; retained")); }
     Ok(Some(file))
 }
 fn finish_delete(dir: &Directory, receipts: &Directory, side: &str, claim: &mut Claim, marker: Option<File>) -> io::Result<()> {
