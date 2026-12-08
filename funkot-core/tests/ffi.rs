@@ -273,3 +273,250 @@ fn ffi_path_truncation_valid_utf8() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn strip_c_and_rust_comments(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let bytes = src.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                if bytes[i] == b'\n' {
+                    out.push('\n');
+                }
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+        } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else {
+            let ch = src[i..].chars().next().expect("valid utf-8");
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn count_params(params: &str) -> usize {
+    let trimmed = params.trim();
+    if trimmed.is_empty() || trimmed == "void" {
+        return 0;
+    }
+    trimmed
+        .split(',')
+        .filter(|part| !part.trim().is_empty())
+        .count()
+}
+
+fn extract_braced_body<'a>(text: &'a str, marker: &str) -> &'a str {
+    let start = text
+        .find(marker)
+        .unwrap_or_else(|| panic!("missing `{marker}` while checking funkot-core/src/ffi.rs vs include/funkot.h"));
+    let after = &text[start + marker.len()..];
+    let open = after
+        .find('{')
+        .unwrap_or_else(|| panic!("missing `{{` after `{marker}`"));
+    let body_start = open + 1;
+    let close = after[body_start..]
+        .find('}')
+        .unwrap_or_else(|| panic!("missing `}}` after `{marker}`"));
+    &after[body_start..body_start + close]
+}
+
+fn parse_rust_ffi_exports(src: &str) -> Vec<(String, usize)> {
+    let clean = strip_c_and_rust_comments(src).replace("\r\n", "\n");
+    let mut exports = Vec::new();
+    let mut search_from = 0;
+    while let Some(rel) = clean[search_from..].find("#[no_mangle]") {
+        let pos = search_from + rel + "#[no_mangle]".len();
+        let rest = &clean[pos..];
+        let fn_rel = rest
+            .find("fn ")
+            .expect("expected `fn` after #[no_mangle] in funkot-core/src/ffi.rs");
+        let after_fn = rest[fn_rel + 3..].trim_start();
+        let paren_open = after_fn.find('(').expect("expected `(` in ffi export");
+        let name = after_fn[..paren_open].trim().to_string();
+        let paren_close = after_fn[paren_open + 1..]
+            .find(')')
+            .expect("expected `)` in ffi export");
+        let params = &after_fn[paren_open + 1..paren_open + 1 + paren_close];
+        exports.push((name, count_params(params)));
+        search_from = pos + fn_rel + 3;
+    }
+    exports.sort();
+    exports
+}
+
+fn parse_c_header_exports(header: &str) -> Vec<(String, usize)> {
+    let stripped = strip_c_and_rust_comments(header).replace("\r\n", "\n");
+    let no_pp: String = stripped
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut exports = Vec::new();
+    for stmt in no_pp.split(';') {
+        let s = stmt.trim();
+        if s.is_empty() || s.starts_with("typedef ") || !s.contains('(') {
+            continue;
+        }
+        let paren_open = s.find('(').expect("`(`");
+        let paren_close = s.rfind(')').expect("`)`");
+        let before = s[..paren_open].trim();
+        let name = before
+            .split(|c: char| c.is_whitespace() || c == '*')
+            .rfind(|part| !part.is_empty())
+            .expect("function name in include/funkot.h")
+            .to_string();
+        let params = &s[paren_open + 1..paren_close];
+        exports.push((name, count_params(params)));
+    }
+    exports.sort();
+    exports
+}
+
+fn parse_rust_struct_fields(src: &str, name: &str) -> Vec<(String, Option<usize>)> {
+    let clean = strip_c_and_rust_comments(src).replace("\r\n", "\n");
+    let body = extract_braced_body(&clean, &format!("pub struct {name}"));
+    body.split(',')
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let colon = trimmed.find(':')?;
+            let raw_name = trimmed[..colon].trim();
+            let field_name = raw_name.strip_prefix("pub ").unwrap_or(raw_name).trim();
+            let normalized = if field_name == "type_" {
+                "type"
+            } else {
+                field_name
+            };
+            let ty = trimmed[colon + 1..].trim();
+            let array_len = ty.strip_prefix('[').and_then(|inner| {
+                let semi = inner.find(';')?;
+                let end = inner.find(']')?;
+                inner[semi + 1..end].trim().parse::<usize>().ok()
+            });
+            Some((normalized.to_string(), array_len))
+        })
+        .collect()
+}
+
+fn parse_c_struct_fields(header: &str, name: &str) -> Vec<(String, Option<usize>)> {
+    let clean = strip_c_and_rust_comments(header).replace("\r\n", "\n");
+    let body = extract_braced_body(&clean, &format!("typedef struct {name}"));
+    body.split(';')
+        .filter_map(|decl| {
+            let trimmed = decl.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let last_tok = trimmed.split_whitespace().last()?;
+            if let Some(bracket) = last_tok.find('[') {
+                let end = last_tok.find(']').expect("closing `]` in C struct field");
+                let len = last_tok[bracket + 1..end]
+                    .trim()
+                    .parse::<usize>()
+                    .expect("array length in C struct field");
+                Some((last_tok[..bracket].to_string(), Some(len)))
+            } else {
+                Some((last_tok.trim_start_matches('*').to_string(), None))
+            }
+        })
+        .collect()
+}
+
+fn camel_to_upper_snake(ident: &str) -> String {
+    let mut out = String::with_capacity(ident.len() + 4);
+    for (idx, ch) in ident.chars().enumerate() {
+        if ch.is_uppercase() && idx > 0 {
+            out.push('_');
+        }
+        for up in ch.to_uppercase() {
+            out.push(up);
+        }
+    }
+    out
+}
+
+fn parse_rust_enum_variants(src: &str, name: &str) -> Vec<(String, i32)> {
+    let clean = strip_c_and_rust_comments(src).replace("\r\n", "\n");
+    let body = extract_braced_body(&clean, &format!("pub enum {name}"));
+    body.split(',')
+        .filter_map(|entry| {
+            let trimmed = entry.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let (variant, val) = trimmed.split_once('=')?;
+            let c_name = format!("FUNKOT_EVENT_{}", camel_to_upper_snake(variant.trim()));
+            let num = val.trim().parse::<i32>().expect("enum discriminant");
+            Some((c_name, num))
+        })
+        .collect()
+}
+
+fn parse_c_enum_variants(header: &str, name: &str) -> Vec<(String, i32)> {
+    let clean = strip_c_and_rust_comments(header).replace("\r\n", "\n");
+    let body = extract_braced_body(&clean, &format!("typedef enum {name}"));
+    body.split(',')
+        .filter_map(|entry| {
+            let trimmed = entry.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let (variant, val) = trimmed.split_once('=')?;
+            let num = val.trim().parse::<i32>().expect("C enum discriminant");
+            Some((variant.trim().to_string(), num))
+        })
+        .collect()
+}
+
+#[test]
+fn ffi_header_matches_rust_exports_and_types() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let rust_path = manifest_dir.join("src/ffi.rs");
+    let header_path = manifest_dir.join("../include/funkot.h");
+    let rust_src = std::fs::read_to_string(&rust_path).expect("read funkot-core/src/ffi.rs");
+    let header_src = std::fs::read_to_string(&header_path).expect("read include/funkot.h");
+
+    let rust_exports = parse_rust_ffi_exports(&rust_src);
+    let header_exports = parse_c_header_exports(&header_src);
+    assert!(
+        !rust_exports.is_empty(),
+        "parsed zero #[no_mangle] exports from funkot-core/src/ffi.rs"
+    );
+    assert_eq!(
+        rust_exports, header_exports,
+        "funkot-core/src/ffi.rs and include/funkot.h disagree on exported functions; update both files together"
+    );
+
+    for struct_name in ["FunkotOptions", "FunkotEvent"] {
+        let rust_fields = parse_rust_struct_fields(&rust_src, struct_name);
+        let header_fields = parse_c_struct_fields(&header_src, struct_name);
+        assert!(
+            !rust_fields.is_empty(),
+            "parsed zero fields for {struct_name} in funkot-core/src/ffi.rs"
+        );
+        assert_eq!(
+            rust_fields, header_fields,
+            "funkot-core/src/ffi.rs and include/funkot.h disagree on {struct_name} fields; update both files together"
+        );
+    }
+
+    let rust_variants = parse_rust_enum_variants(&rust_src, "FunkotEventType");
+    let header_variants = parse_c_enum_variants(&header_src, "FunkotEventType");
+    assert!(
+        !rust_variants.is_empty(),
+        "parsed zero variants for FunkotEventType in funkot-core/src/ffi.rs"
+    );
+    assert_eq!(
+        rust_variants, header_variants,
+        "funkot-core/src/ffi.rs and include/funkot.h disagree on FunkotEventType variants; update both files together"
+    );
+}

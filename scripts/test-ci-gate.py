@@ -71,5 +71,56 @@ class ScheduleGate(unittest.TestCase):
         self.assertEqual(set(toolchains), {'${{ env.RUST_VERSION }}'})
 
 
+class AndroidBuildInvariants(unittest.TestCase):
+    def test_android_dockerfile_and_cross_build_invariants(self):
+        root = WORKFLOW.parents[2]
+        dockerfile_lines = [
+            line for line in (root / 'Dockerfile.android').read_text(encoding='utf-8').splitlines()
+            if not line.lstrip().startswith('#')
+        ]
+        dockerfile = '\n'.join(dockerfile_lines)
+        cross_build_lines = [
+            line for line in (root / 'cross-build.sh').read_text(encoding='utf-8').splitlines()
+            if not line.lstrip().startswith('#')
+        ]
+        cross_build = '\n'.join(cross_build_lines)
+
+        api_match = re.search(r'^ENV\s+ANDROID_API=(\d+)\s*$', dockerfile, re.M)
+        self.assertIsNotNone(api_match, 'libaaudio.so requires Android API >= 26 in Dockerfile.android')
+        api_level = int(api_match.group(1))
+        self.assertGreaterEqual(api_level, 26, 'libaaudio.so requires Android API >= 26 in Dockerfile.android')
+        self.assertIn(
+            f'aarch64-linux-android{api_level}-clang',
+            dockerfile,
+            f'Dockerfile.android linker/CC must use aarch64-linux-android{api_level}-clang matching ANDROID_API',
+        )
+        self.assertIn(
+            f'aarch64-linux-android{api_level}-clang++',
+            dockerfile,
+            f'Dockerfile.android CXX must use aarch64-linux-android{api_level}-clang++ matching ANDROID_API',
+        )
+
+        self.assertRegex(
+            dockerfile,
+            r'CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="[^"]*-Wl,-z,max-page-size=16384[^"]*"',
+            'Android 15+ requires 16 KB page alignment; keep -Wl,-z,max-page-size=16384 in Dockerfile.android',
+        )
+        self.assertRegex(
+            dockerfile,
+            r'BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="[^"]*--sysroot=\$NDK_SYSROOT[^"]*"',
+            'NDK lacks libclang.so; keep host libclang + --sysroot=$NDK_SYSROOT in Dockerfile.android',
+        )
+        self.assertRegex(
+            dockerfile,
+            r'(?m)^ENV\s+LIBCLANG_PATH=',
+            'NDK lacks libclang.so; keep host libclang + --sysroot=$NDK_SYSROOT in Dockerfile.android',
+        )
+        self.assertRegex(
+            cross_build,
+            r'(?m)^\s*cp\s+.*libc\+\+_shared\.so',
+            'cc links c++_shared; cross-build.sh must bundle libc++_shared.so',
+        )
+
+
 if __name__ == '__main__':
     unittest.main()
