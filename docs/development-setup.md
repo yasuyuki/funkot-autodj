@@ -91,8 +91,8 @@ cargo update --dry-run
 This reports resolution within current manifest constraints, not every newer
 major version. To adopt a reviewed candidate, use
 `cargo update -p <package> --precise <version>`, inspect the lockfile diff, and
-run the existing tests with `--locked` (plus Android validation for dependency
-changes, as required in [AGENTS.md](../AGENTS.md)).
+run the existing tests with `--locked` (plus `./cross-build.sh android` for
+dependency changes).
 
 The CI workflow's manual **Run workflow** defaults to **audit_only**, running
 `cargo deny --locked check advisories licenses sources` without tests or
@@ -128,7 +128,7 @@ Hand-made labels and private evaluation artifacts are **not** required for a pub
 
 ## Container package reproducibility
 
-The development image currently uses `rust:1.93-slim-trixie`; its apt package
+The development image uses the pinned `RUST_VERSION` from `Dockerfile` and `.github/workflows/ci.yml`; its apt package
 versions are intentionally not pinned. This keeps security updates available,
 but a historical image cannot yet be rebuilt bit-for-bit. Track a future
 container-only change that chooses and documents one of these approaches:
@@ -138,5 +138,5 @@ container-only change that chooses and documents one of these approaches:
 - record resolved apt versions in a build artifact together with the base digest.
 
 Do not freeze package versions indefinitely merely to make an old build
-available. That future change must keep the Rust 1.93 toolchain and verify a
+available. That future change must keep the pinned `RUST_VERSION` toolchain and verify a
 fresh `./dev.sh` build after any base-image, snapshot, or package update.
