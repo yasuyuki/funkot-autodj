@@ -47,7 +47,7 @@
 
 - Rust workspace は `funkot-core`（デコード、解析、キャッシュ、ストレッチ、
   ミックスエンジン、C ABI）と `funkot-cli`（プレイリスト、cpal 再生、キー操作、
-  WAV 出力）から成る。通常のビルドとテストは、Rust 1.93 と必要なネイティブ依存を
+  WAV 出力）から成る。通常のビルドとテストは、`rust-toolchain.toml` の固定 Rust 版と必要なネイティブ依存を
   固定した Docker 経由の `./dev.sh cargo ...` で実行する。実デバイス再生だけは
   ホストの `cargo run` を使う。
 - 変更前後に `git status --short --ignored` を確認する。既存の未コミット変更を

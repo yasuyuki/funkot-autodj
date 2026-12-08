@@ -128,7 +128,8 @@ Hand-made labels and private evaluation artifacts are **not** required for a pub
 
 ## Container package reproducibility
 
-The development image currently uses `rust:1.93-slim-trixie`; its apt package
+The development image uses the exact Rust version from `rust-toolchain.toml`
+(`rust:<version>-slim-trixie`); its apt package
 versions are intentionally not pinned. This keeps security updates available,
 but a historical image cannot yet be rebuilt bit-for-bit. Track a future
 container-only change that chooses and documents one of these approaches:
@@ -138,5 +139,5 @@ container-only change that chooses and documents one of these approaches:
 - record resolved apt versions in a build artifact together with the base digest.
 
 Do not freeze package versions indefinitely merely to make an old build
-available. That future change must keep the Rust 1.93 toolchain and verify a
+available. That future change must keep the Rust version pinned in `rust-toolchain.toml` and verify a
 fresh `./dev.sh` build after any base-image, snapshot, or package update.
