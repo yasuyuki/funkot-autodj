@@ -58,7 +58,7 @@ pub struct PeakStats {
 impl PeakStats {
     pub fn observe_chunk(&mut self, chunk: &[f32]) {
         debug_assert!(chunk.len().is_multiple_of(2));
-        for frame in chunk.chunks_exact(2) {
+        for frame in chunk.as_chunks::<2>().0 {
             let mut frame_over = false;
             for &s in frame {
                 let x = sanitize(s);

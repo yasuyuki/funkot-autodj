@@ -666,7 +666,7 @@ where
             }
         })
         .collect();
-    rows.sort_by(|a, b| b.3.abs().cmp(&a.3.abs()));
+    rows.sort_by_key(|a| std::cmp::Reverse(a.3.abs()));
 
     println!("{name} errors (outside ok set), sorted by |diff| desc: {} of {}", rows.len(), records.len());
     for (r, t, p, d, cost) in &rows {
@@ -928,7 +928,7 @@ where
             }
         })
         .collect();
-    rows.sort_by(|a, b| b.diff.abs().cmp(&a.diff.abs()));
+    rows.sort_by_key(|a| std::cmp::Reverse(a.diff.abs()));
     rows
 }
 

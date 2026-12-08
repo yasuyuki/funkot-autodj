@@ -501,7 +501,8 @@ pub fn music_end_bar(
 
     let scan_start = (origin + f64::from(first_bar) * bar_frames).max(0.0) as usize;
     let mono: Vec<f32> = buffer.samples[scan_start * 2..]
-        .chunks_exact(2)
+        .as_chunks::<2>().0
+        .iter()
         .map(|f| (f[0] + f[1]) * 0.5)
         .collect();
     let flux = funkot_core::analysis::onset_flux_envelope(&mono);
@@ -630,7 +631,8 @@ pub fn outro_beat_phase_shift(
     }
     let mono: Vec<f32> = buffer
         .samples
-        .chunks_exact(2)
+        .as_chunks::<2>().0
+        .iter()
         .map(|f| (f[0] + f[1]) * 0.5)
         .collect();
     let fd = analysis.first_downbeat as f64;
@@ -2146,7 +2148,7 @@ mod tests {
         let mut y1 = 0.0f64;
         let mut y2 = 0.0f64;
         let mut out = Vec::with_capacity(clip.len() / 2);
-        for f in clip.chunks_exact(2) {
+        for f in clip.as_chunks::<2>().0 {
             let x = 0.5 * (f64::from(f[0]) + f64::from(f[1]));
             y1 += a * (x - y1);
             y2 += a * (y1 - y2);
@@ -2598,7 +2600,8 @@ mod tests {
         // the moment the fixture's dynamics changed.
         let mono: Vec<f32> = buffer
             .samples
-            .chunks_exact(2)
+            .as_chunks::<2>().0
+            .iter()
             .map(|f| (f[0] + f[1]) * 0.5)
             .collect();
         let fd = analysis.first_downbeat as f64;
@@ -2641,7 +2644,8 @@ mod tests {
         let bar_frames = bar_frames_for(&analysis, Side::Outro);
         let mono: Vec<f32> = buffer
             .samples
-            .chunks_exact(2)
+            .as_chunks::<2>().0
+            .iter()
             .map(|f| (f[0] + f[1]) * 0.5)
             .collect();
         assert_eq!(

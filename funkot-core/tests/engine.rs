@@ -668,7 +668,7 @@ fn nav_real_ivy_transition_clip_if_present() {
         sample_format: SampleFormat::Float,
     };
     let mut w = WavWriter::create(&clip, spec).expect("wav");
-    for frame in out.chunks_exact(2) {
+    for frame in out.as_chunks::<2>().0 {
         w.write_sample(frame[0]).unwrap();
         w.write_sample(frame[1]).unwrap();
     }

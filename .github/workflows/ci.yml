@@ -9,7 +9,6 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  RUST_VERSION: "1.93"
 
 jobs:
   gate:
@@ -17,6 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       run: ${{ steps.check.outputs.run }}
+      rust: ${{ steps.toolchain.outputs.rust }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -33,6 +33,9 @@ jobs:
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
           fi
+      - id: toolchain
+        shell: bash
+        run: rust=$(tr -d '\r' < rust-toolchain.toml | sed -n 's/^channel = "\([0-9.]*\)"$/\1/p' | head -n 1) && test -n "$rust" && echo "rust=$rust" >> "$GITHUB_OUTPUT"
 
   test:
     name: test (linux)
@@ -51,7 +54,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: ${{ env.RUST_VERSION }}
+          toolchain: ${{ needs.gate.outputs.rust }}
           components: clippy
 
       - uses: Swatinem/rust-cache@v2
@@ -114,7 +117,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: ${{ env.RUST_VERSION }}
+          toolchain: ${{ needs.gate.outputs.rust }}
 
       - uses: Swatinem/rust-cache@v2
         with:
