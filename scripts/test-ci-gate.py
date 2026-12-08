@@ -58,17 +58,24 @@ class ScheduleGate(unittest.TestCase):
         self.assertRegex(workflow, r'audit_only:\n(?:.*\n)*?        type: boolean\n        default: true')
 
     def test_ci_and_docker_rust_versions_agree(self):
-        workflow = WORKFLOW.read_text()
-        version = re.search(r'RUST_VERSION: "([^"]+)"', workflow)[1]
-        dockerfiles = sorted(WORKFLOW.parents[2].glob('Dockerfile*'))
+        root = WORKFLOW.parents[2]
+        toolchain = (root / 'rust-toolchain.toml').read_text()
+        match = re.search(r'(?m)^channel\s*=\s*"(\d+\.\d+\.\d+)"\s*$', toolchain)
+        self.assertIsNotNone(match, 'rust-toolchain.toml must pin an exact X.Y.Z channel')
+        version = match[1]
+        dockerfiles = sorted(root.glob('Dockerfile*')) + [root / 'verification/Dockerfile']
         self.assertTrue(dockerfiles)
         for dockerfile in dockerfiles:
-            with self.subTest(file=dockerfile.name):
+            with self.subTest(file=str(dockerfile.relative_to(root))):
                 versions = re.findall(r'^FROM rust:([0-9.]+)-', dockerfile.read_text(), re.M)
                 self.assertEqual(versions, [version])
-        toolchains = re.findall(r'toolchain: "([^"]+)"', workflow)
-        self.assertTrue(toolchains)
-        self.assertEqual(set(toolchains), {'${{ env.RUST_VERSION }}'})
+        workflow = WORKFLOW.read_text()
+        self.assertNotIn('RUST_VERSION', workflow)
+        gate = workflow.split('  gate:', 1)[1].split('  test:', 1)[0]
+        self.assertIn('rust-toolchain.toml', gate)
+        toolchains = re.findall(r'toolchain:\s*"([^"]+)"', workflow)
+        self.assertGreaterEqual(len(toolchains), 3)
+        self.assertEqual(set(toolchains), {'${{ needs.gate.outputs.rust }}'})
 
 
 if __name__ == '__main__':
