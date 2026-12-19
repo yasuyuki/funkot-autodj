@@ -155,6 +155,14 @@ fn analyze_local_tempo_inner(
     interleaved: &[f32], playhead: u64, sample_rate: u32, target_bpm: f64,
     context: PeriodContext,
 ) -> Option<LocalTempo> {
+    analyze_local_tempo_with_support(interleaved, playhead, sample_rate, target_bpm, context)
+        .map(|(tempo, _)| tempo)
+}
+
+fn analyze_local_tempo_with_support(
+    interleaved: &[f32], playhead: u64, sample_rate: u32, target_bpm: f64,
+    context: PeriodContext,
+) -> Option<(LocalTempo, PeriodSupport)> {
     if sample_rate == 0 || !target_bpm.is_finite() || target_bpm <= 0.0 {
         return None;
     }
@@ -207,16 +215,16 @@ fn analyze_local_tempo_inner(
         .round()
         .clamp(0.0, (frames.saturating_sub(1)) as f64) as u64;
 
+    let support = local_period_support(&onset.novelty, bpm, sample_rate, target_bpm, context);
     let in_transition_range = (bpm_lo..=bpm_hi).contains(&bpm)
-        && local_period_support(&onset.novelty, bpm, sample_rate, target_bpm, context)
-            == PeriodSupport::Strong
+        && support == PeriodSupport::Strong
         && (context == PeriodContext::Overlap || local_grid_continuous(&interleaved[start as usize * 2..end as usize * 2],
             0, end - start, sample_rate, bpm));
-    Some(LocalTempo {
+    Some((LocalTempo {
         bpm,
         next_bar_frame,
         in_transition_range,
-    })
+    }, support))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -304,15 +312,13 @@ pub(crate) fn local_sync_span(
         let a = start + offset;
         let b = (a + window).min(end);
         let segment = &samples[a as usize * 2..b as usize * 2];
-        let tempo = analyze_local_tempo_inner(segment, (b - a) / 2, sr, target, PeriodContext::Overlap)?;
+        let (tempo, support) =
+            analyze_local_tempo_with_support(segment, (b - a) / 2, sr, target, PeriodContext::Overlap)?;
         if !(target * (BPM_MIN / NOMINAL_BPM)..=target * (BPM_MAX / NOMINAL_BPM))
             .contains(&tempo.bpm)
         {
             return None;
         }
-        let mono: Vec<f32> = segment.chunks_exact(2).map(|s| (s[0] + s[1]) * 0.5).collect();
-        let onset = onset_envelope(&mono, sr, HOP).ok()?;
-        let support = local_period_support(&onset.novelty, tempo.bpm, sr, target, PeriodContext::Overlap);
         match support {
             PeriodSupport::Strong => {}
             PeriodSupport::HalfTie => half_ties += 1,
@@ -2018,9 +2024,13 @@ mod probe_from_cached_tests {
 }
 
 fn best_comb_score(onset: &[f64], period: f64) -> f64 {
-    if period < 1.0 || onset.is_empty() {
+    let len = onset.len();
+    if period < 1.0 || len == 0 {
         return 0.0;
     }
+    let len_f = len as f64;
+    let last_f = (len - 1) as f64;
+    let last_val = onset[len - 1];
     let n_phases = 32;
     let mut best = f64::NEG_INFINITY;
     for p in 0..n_phases {
@@ -2028,11 +2038,17 @@ fn best_comb_score(onset: &[f64], period: f64) -> f64 {
         let mut sum = 0.0f64;
         let mut count = 0u32;
         let mut t = phase;
-        while t < onset.len() as f64 {
-            let i0 = t.floor() as usize;
-            let i1 = (i0 + 1).min(onset.len() - 1);
+        while t < last_f {
+            let i0 = t as usize;
             let frac = t - i0 as f64;
-            sum += onset[i0] * (1.0 - frac) + onset[i1] * frac;
+            sum += onset[i0] * (1.0 - frac) + onset[i0 + 1] * frac;
+            count += 1;
+            t += period;
+        }
+        while t < len_f {
+            let i0 = t as usize;
+            let frac = t - i0 as f64;
+            sum += last_val * (1.0 - frac) + last_val * frac;
             count += 1;
             t += period;
         }
@@ -3121,6 +3137,9 @@ struct BarFeat {
 
 fn bar_features(buffer: &AudioBuffer, bar_starts: &[u64], bar_len_frames: u64) -> Vec<BarFeat> {
     let sr = f64::from(buffer.sample_rate);
+    let rc = 1.0 / (2.0 * std::f64::consts::PI * HIGHPASS_HZ);
+    let dt = 1.0 / sr;
+    let alpha = rc / (rc + dt);
     let mut out = Vec::with_capacity(bar_starts.len());
     for &start in bar_starts {
         let len = bar_len_frames.min(buffer.frames.saturating_sub(start));
@@ -3134,13 +3153,21 @@ fn bar_features(buffer: &AudioBuffer, bar_starts: &[u64], bar_len_frames: u64) -
             });
             continue;
         }
-        let mono = buffer.mono_range(start, len);
-        let high = highpass_1pole(&mono, sr, HIGHPASS_HZ);
+        let base = start as usize * 2;
+        let end = base + len as usize * 2;
         let mut total = 0.0f64;
         let mut hi = 0.0f64;
         let mut zc = 0u32;
         let mut prev = 0.0f32;
-        for (&t, &h) in mono.iter().zip(high.iter()) {
+        let mut prev_x = 0.0f64;
+        let mut prev_y = 0.0f64;
+        for ch in buffer.samples[base..end].chunks_exact(2) {
+            let t = 0.5 * (ch[0] + ch[1]);
+            let x = f64::from(t);
+            let y = alpha * (prev_y + x - prev_x);
+            let h = if y.is_finite() { y as f32 } else { 0.0 };
+            prev_x = x;
+            prev_y = if y.is_finite() { y } else { 0.0 };
             let tf = f64::from(t);
             let hf = f64::from(h);
             total += tf * tf;
@@ -3150,7 +3177,7 @@ fn bar_features(buffer: &AudioBuffer, bar_starts: &[u64], bar_len_frames: u64) -
             }
             prev = t;
         }
-        let n = mono.len().max(1) as f64;
+        let n = len.max(1) as f64;
         let rms = (total / n).sqrt();
         let hf_energy = hi / n;
         let mid_energy = ((total - hi).max(0.0)) / n;
@@ -3169,16 +3196,17 @@ fn bar_features(buffer: &AudioBuffer, bar_starts: &[u64], bar_len_frames: u64) -
 }
 
 fn measure_loudness(buffer: &AudioBuffer) -> (f64, f64) {
-    let mono = buffer.mono();
-    if mono.is_empty() {
+    let frames = buffer.frames as usize;
+    if frames == 0 || buffer.samples.len() < frames * 2 {
         return (TARGET_RMS_DBFS, 0.0);
     }
     let mut sum_sq = 0.0f64;
-    for &s in &mono {
+    for ch in buffer.samples[..frames * 2].chunks_exact(2) {
+        let s = 0.5 * (ch[0] + ch[1]);
         let x = f64::from(s);
         sum_sq += x * x;
     }
-    let rms = (sum_sq / mono.len() as f64).sqrt();
+    let rms = (sum_sq / frames as f64).sqrt();
     if rms < SILENCE_EPS {
         return (-120.0, 0.0);
     }

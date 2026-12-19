@@ -230,7 +230,7 @@ fn aborting_restart_does_not_release_a_shared_loader_permit() {
         vec![track(0, 180.0), track(1, 180.0)],
     ).unwrap();
     let (tx, rx) = mpsc::sync_channel(3);
-    engine.permit_tx = tx;
+    engine.permit_tx = Some(tx);
     let restart = engine.manual_simple_plan(NavAction::RestartCurrent, "test restart").unwrap();
     engine.commit_manual_plan(restart);
     engine.abort_active_transition();
