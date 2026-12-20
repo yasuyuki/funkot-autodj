@@ -7,6 +7,7 @@ pub mod features;
 pub mod ffi;
 pub mod filter;
 pub mod labels;
+pub mod pcm;
 pub mod stretch;
 pub mod structure;
 mod first_live;

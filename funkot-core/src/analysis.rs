@@ -35,6 +35,7 @@ use rustfft::num_complex::Complex32;
 use rustfft::FftPlanner;
 
 use crate::cache::CACHE_VERSION;
+use crate::pcm::Interleaved;
 use crate::decode::AudioBuffer;
 use crate::{
     ClassifyScores, Error, Result, TrackAnalysis, BEATS_PER_BAR, FALLBACK_BARS, NOMINAL_BPM,
@@ -298,9 +299,9 @@ fn period_correlation(values: &[f64], lag: f64, overlap: usize) -> f64 {
 }
 
 pub(crate) fn local_sync_span(
-    samples: &[f32], start: u64, end: u64, sr: u32, target: f64,
+    samples: &(impl Interleaved + ?Sized), start: u64, end: u64, sr: u32, target: f64,
 ) -> Option<(f64, f64)> {
-    if sr == 0 || start >= end || end > (samples.len() / 2) as u64
+    if sr == 0 || start >= end || end > (samples.sample_count() / 2) as u64
         || !target.is_finite() || target <= 0.0 { return None; }
     let window = (8.0 * sr as f64) as u64;
     let span = end - start;
@@ -311,7 +312,8 @@ pub(crate) fn local_sync_span(
     loop {
         let a = start + offset;
         let b = (a + window).min(end);
-        let segment = &samples[a as usize * 2..b as usize * 2];
+        let segment = samples.window(a as usize * 2..b as usize * 2);
+        let segment = &*segment;
         let (tempo, support) =
             analyze_local_tempo_with_support(segment, (b - a) / 2, sr, target, PeriodContext::Overlap)?;
         if !(target * (BPM_MIN / NOMINAL_BPM)..=target * (BPM_MAX / NOMINAL_BPM))
@@ -356,12 +358,12 @@ pub(crate) fn first_overlap_tile_is_half_tie_for_test(
         == PeriodSupport::HalfTie
 }
 
-fn overlap_onset_witness(samples: &[f32], start: u64, end: u64, sr: u32, bpm: f64) -> bool {
+fn overlap_onset_witness(samples: &(impl Interleaved + ?Sized), start: u64, end: u64, sr: u32, bpm: f64) -> bool {
     let beat = 60.0 * sr as f64 / bpm;
     let beat_hops = beat / HOP as f64;
     let bar_hops = beat_hops * f64::from(BEATS_PER_BAR);
     if !beat_hops.is_finite() || beat_hops < 8.0 { return false; }
-    let mono: Vec<f32> = samples[start as usize * 2..end as usize * 2]
+    let mono: Vec<f32> = samples.window(start as usize * 2..end as usize * 2)
         .chunks_exact(2).map(|s| (s[0] + s[1]) * 0.5).collect();
     let Ok(onset) = onset_envelope(&mono, sr, HOP) else { return false; };
     let full_bars = (onset.novelty.len() as f64 / bar_hops).floor() as usize;
@@ -414,17 +416,17 @@ fn overlap_onset_witness(samples: &[f32], start: u64, end: u64, sr: u32, bpm: f6
 }
 
 pub(crate) fn local_grid_continuous(
-    samples: &[f32], anchor: u64, end: u64, sr: u32, target: f64,
+    samples: &(impl Interleaved + ?Sized), anchor: u64, end: u64, sr: u32, target: f64,
 ) -> bool {
     if sr == 0 || !target.is_finite() || target <= 0.0 || anchor >= end
-        || end > (samples.len() / 2) as u64 { return false; }
+        || end > (samples.sample_count() / 2) as u64 { return false; }
     let beat = 60.0 * sr as f64 / target;
     if beat < (HOP * 8) as f64 || beat * 8.0 > (end - anchor) as f64 { return false; }
     let padding_hops = (beat / HOP as f64).ceil() as usize;
     let padding = padding_hops * HOP;
     let from = anchor.saturating_sub(padding as u64);
     let mut mono = vec![0.0; padding - (anchor - from) as usize];
-    mono.extend(samples[from as usize * 2..end as usize * 2]
+    mono.extend(samples.window(from as usize * 2..end as usize * 2)
         .chunks_exact(2).map(|s| (s[0] + s[1]) * 0.5));
     let Ok(mut onset) = onset_envelope(&mono, sr, HOP) else { return false; };
     onset.novelty.drain(..padding_hops);
@@ -480,8 +482,8 @@ pub(crate) fn local_grid_continuous(
     let bar = beat * 4.0;
     let span = ((bar * crate::engine::PHASE_ALIGN_BARS as f64 + beat * 0.5).ceil() as u64)
         .min(end - anchor);
-    let reference = &samples[anchor as usize * 2..(anchor + span) as usize * 2];
-    let Some(reference) = crate::engine::PreparedPhaseReference::new(reference, 0, sr, beat)
+    let reference = samples.window(anchor as usize * 2..(anchor + span) as usize * 2);
+    let Some(reference) = crate::engine::PreparedPhaseReference::new(&*reference, 0, sr, beat)
         else { return false; };
     let mut index = 1;
     loop {
@@ -490,8 +492,8 @@ pub(crate) fn local_grid_continuous(
         let pad = beat.ceil() as u64;
         let from = start - pad;
         let stop = (start + span).min(end);
-        let window = &samples[from as usize * 2..stop as usize * 2];
-        let (entry, score, nudge) = reference.align(window, pad);
+        let window = samples.window(from as usize * 2..stop as usize * 2);
+        let (entry, score, nudge) = reference.align(&*window, pad);
         if score <= 0.0 || !score.is_finite()
             || entry.abs_diff(pad) as f64 + nudge as f64 > beat * 0.125 {
             return false;

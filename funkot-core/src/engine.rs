@@ -27,6 +27,7 @@ use sha2::{Digest, Sha256};
 
 use crate::analysis::{local_grid_continuous, local_sync_span, refine_groove_phase};
 use crate::filter::StereoHighPass;
+use crate::pcm::{Interleaved, Pcm};
 use crate::first_live::{self, FailedPermit, PreviewWait};
 use crate::stretch::{self, position_scale};
 use crate::{cache, decode, EngineOptions, Error, Result, BEATS_PER_BAR, MAIN_GAP_BARS};
@@ -88,8 +89,8 @@ pub struct RenderDiagnostics {
 pub struct PreparedTrack {
     pub path: PathBuf,
     pub playlist_index: usize,
-    /// Interleaved stereo; shared so render never copies the buffer.
-    pub samples: Arc<Vec<f32>>,
+    /// Interleaved stereo, held as 16-bit ([`Pcm`]); shared so render never copies the buffer.
+    pub samples: Arc<Pcm>,
     pub frames: u64,
     /// First downbeat in the stretched/output domain.
     pub first_downbeat_out: u64,
@@ -380,8 +381,8 @@ fn phase_envelopes(mono: &[f32], sample_rate: u32) -> (Vec<f64>, Vec<f64>, Vec<f
     (kick, hat, groove)
 }
 
-pub(crate) struct PreparedPhaseReference<'a> {
-    prev_interleaved: &'a [f32],
+pub(crate) struct PreparedPhaseReference {
+    prev_frames: usize,
     prev_start: u64,
     sample_rate: u32,
     beat_frames: f64,
@@ -390,11 +391,11 @@ pub(crate) struct PreparedPhaseReference<'a> {
     groove: Vec<f64>,
 }
 
-impl<'a> PreparedPhaseReference<'a> {
+impl PreparedPhaseReference {
     pub(crate) fn new(
-        prev_interleaved: &'a [f32], prev_start: u64, sample_rate: u32, beat_frames: f64,
+        prev_interleaved: &(impl Interleaved + ?Sized), prev_start: u64, sample_rate: u32, beat_frames: f64,
     ) -> Option<Self> {
-        let prev_frames = prev_interleaved.len() / 2;
+        let prev_frames = prev_interleaved.sample_count() / 2;
         if sample_rate == 0 || !(beat_frames.is_finite() && beat_frames > 1.0)
             || prev_frames < PHASE_ALIGN_HOP * 4 { return None; }
         let hops_per_beat = beat_frames / PHASE_ALIGN_HOP as f64;
@@ -406,11 +407,11 @@ impl<'a> PreparedPhaseReference<'a> {
         let cached_frames = prev_frames.saturating_sub(prev_start as usize).min(max_frames);
         let mono = mono_slice(prev_interleaved, prev_start as usize, cached_frames);
         let (kick, hat, groove) = phase_envelopes(&mono, sample_rate);
-        Some(Self { prev_interleaved, prev_start, sample_rate, beat_frames, kick, hat, groove })
+        Some(Self { prev_frames, prev_start, sample_rate, beat_frames, kick, hat, groove })
     }
 
     pub(crate) fn align(
-        &self, next_interleaved: &[f32], next_entry: u64,
+        &self, next_interleaved: &(impl Interleaved + ?Sized), next_entry: u64,
     ) -> (u64, f64, u64) {
         align_next_entry_with_reference(self, next_interleaved, next_entry)
     }
@@ -422,15 +423,15 @@ impl<'a> PreparedPhaseReference<'a> {
 /// next track cannot move earlier (intro already at the file head). Same relative
 /// phase as decreasing entry, without inventing ±1 beat of bar identity.
 pub fn align_next_entry_scored(
-    prev_interleaved: &[f32],
+    prev_interleaved: &(impl Interleaved + ?Sized),
     prev_start: u64,
-    next_interleaved: &[f32],
+    next_interleaved: &(impl Interleaved + ?Sized),
     next_entry: u64,
     sample_rate: u32,
     beat_frames: f64,
 ) -> (u64, f64, u64) {
-    let prev_frames = prev_interleaved.len() / 2;
-    let next_frames = next_interleaved.len() / 2;
+    let prev_frames = prev_interleaved.sample_count() / 2;
+    let next_frames = next_interleaved.sample_count() / 2;
     let Some(geometry) = phase_align_geometry(
         prev_frames, prev_start, next_frames, next_entry, sample_rate, beat_frames,
     ) else { return (next_entry, 0.0, 0); };
@@ -447,10 +448,10 @@ pub fn align_next_entry_scored(
 }
 
 fn align_next_entry_with_reference(
-    reference: &PreparedPhaseReference<'_>, next_interleaved: &[f32], next_entry: u64,
+    reference: &PreparedPhaseReference, next_interleaved: &(impl Interleaved + ?Sized), next_entry: u64,
 ) -> (u64, f64, u64) {
-    let prev_frames = reference.prev_interleaved.len() / 2;
-    let next_frames = next_interleaved.len() / 2;
+    let prev_frames = reference.prev_frames;
+    let next_frames = next_interleaved.sample_count() / 2;
     let Some(geometry) = phase_align_geometry(prev_frames, reference.prev_start, next_frames,
         next_entry, reference.sample_rate, reference.beat_frames)
     else { return (next_entry, 0.0, 0); };
@@ -554,9 +555,9 @@ fn align_next_entry_from_envelopes(
 /// Returns `(next_entry, prev_nudge_frames)` — the nudge skips a few frames of
 /// the previous deck when next cannot move earlier (intro already at head).
 pub fn align_next_entry_with_phase_hypotheses(
-    prev_interleaved: &[f32],
+    prev_interleaved: &(impl Interleaved + ?Sized),
     prev_start: u64,
-    next_interleaved: &[f32],
+    next_interleaved: &(impl Interleaved + ?Sized),
     nominal_entry: u64,
     outro_intro_grid: u64,
     outro_end_anchored: u64,
@@ -567,7 +568,7 @@ pub fn align_next_entry_with_phase_hypotheses(
     PHASE_ALIGN_CALLS_ON_THREAD.with(|calls| calls.set(calls.get() + 1));
     const SCORE_EPS: f64 = 0.02;
 
-    let next_frames = (next_interleaved.len() / 2) as u64;
+    let next_frames = (next_interleaved.sample_count() / 2) as u64;
     let mut phase_nominals = vec![nominal_entry];
     let delta = outro_intro_grid as i64 - outro_end_anchored as i64;
     if delta.abs() >= 48 {
@@ -617,17 +618,13 @@ pub fn align_next_entry_with_phase_hypotheses(
     (best_entry, best_nudge)
 }
 
-fn mono_slice(interleaved: &[f32], start: usize, n: usize) -> Vec<f32> {
-    let frames = interleaved.len() / 2;
-    let mut out = Vec::with_capacity(n.min(frames.saturating_sub(start)));
-    for i in 0..n {
-        let f = start + i;
-        if f >= frames {
-            break;
-        }
-        out.push(0.5 * (interleaved[f * 2] + interleaved[f * 2 + 1]));
+fn mono_slice(interleaved: &(impl Interleaved + ?Sized), start: usize, n: usize) -> Vec<f32> {
+    let frames = interleaved.sample_count() / 2;
+    let end = start.saturating_add(n).min(frames);
+    if start >= end {
+        return Vec::new();
     }
-    out
+    interleaved.window(start * 2..end * 2).chunks_exact(2).map(|s| 0.5 * (s[0] + s[1])).collect()
 }
 
 #[derive(Clone, Copy)]
@@ -730,7 +727,7 @@ fn energy_xcorr_at_win(a: &[f64], b: &[f64], lag: i64, win: usize) -> f64 {
 enum FailedAttempt {
     BeforeReady,
     /// Every preview PCM sent for this occurrence: the first preview and, when sent, its bridge.
-    AfterPreview(Vec<Weak<Vec<f32>>>),
+    AfterPreview(Vec<Weak<Pcm>>),
 }
 
 impl FailedAttempt {
@@ -923,8 +920,8 @@ struct ManualRequest {
     key: ManualKey,
     playhead: u64,
     deadline: u64,
-    active: Arc<Vec<f32>>,
-    target: Arc<Vec<f32>>,
+    active: Arc<Pcm>,
+    target: Arc<Pcm>,
     bar_frames: f64,
     sample_rate: u32,
     target_bpm: f64,
@@ -1168,14 +1165,14 @@ fn build_manual_plan(request: ManualRequest) -> ManualPlan {
     }
 }
 
-fn manual_anchor_supported(samples: &[f32], anchor: u64, beat: f64) -> bool {
-    let frames = (samples.len() / 2) as u64;
+fn manual_anchor_supported(samples: &(impl Interleaved + ?Sized), anchor: u64, beat: f64) -> bool {
+    let frames = (samples.sample_count() / 2) as u64;
     if anchor >= frames || !beat.is_finite() || beat <= 0.0 { return false; }
     if (anchor as f64) < beat / 2.0 { return true; }
     let before = anchor.saturating_sub((beat * 4.0).round() as u64);
     let after = anchor.saturating_add((beat * 4.0).round() as u64).min(frames);
     let energy = |a: u64, b: u64| {
-        let slice = &samples[a as usize * 2..b as usize * 2];
+        let slice = samples.window(a as usize * 2..b as usize * 2);
         slice.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / slice.len().max(1) as f64
     };
     let post = energy(anchor, after);
@@ -1312,7 +1309,7 @@ pub struct Engine {
     third_permit_armed: bool,
     loader_exhausted: bool,
     block_on_preview_upgrade: bool,
-    failed_preview: Vec<Weak<Vec<f32>>>,
+    failed_preview: Vec<Weak<Pcm>>,
     render_diagnostics: RenderDiagnostics,
     first_live_ready_frame: Option<u64>,
     first_live_full_adopted: bool,
@@ -1885,14 +1882,8 @@ impl Engine {
                 let end = start + block * 2;
                 let gain = deck.track.gain_linear;
                 let dst = &mut out[frames_done * 2..frames_done * 2 + block * 2];
-                let src = &deck.track.samples[start..end];
-                if gain == 1.0 {
-                    dst.copy_from_slice(src);
-                } else {
-                    for (d, &s) in dst.iter_mut().zip(src.iter()) {
-                        *d = s * gain;
-                    }
-                }
+                debug_assert_eq!(end - start, dst.len());
+                deck.track.samples.read_into(start, dst, gain);
                 deck.playhead += block as u64;
                 frames_done += block;
                 self.render_frame = self.render_frame.saturating_add(block as u64);
@@ -2858,7 +2849,7 @@ impl Engine {
         }
     }
 
-    fn target_failed(&self, samples: &Arc<Vec<f32>>) -> bool {
+    fn target_failed(&self, samples: &Arc<Pcm>) -> bool {
         self.failed_preview
             .iter()
             .any(|failed| std::ptr::eq(failed.as_ptr(), Arc::as_ptr(samples)))
@@ -3446,7 +3437,7 @@ fn read_track_frame(track: &PreparedTrack, playhead: u64) -> (f32, f32) {
     let i = playhead as usize * 2;
     let s = &track.samples;
     if i + 1 < s.len() {
-        (s[i], s[i + 1])
+        (s.at(i), s.at(i + 1))
     } else {
         (0.0, 0.0)
     }
@@ -3456,7 +3447,7 @@ fn read_deck_frame(deck: &mut Deck) -> (f32, f32) {
     let i = deck.playhead as usize * 2;
     if deck.upgrade_fade.is_none() {
         let s = &deck.track.samples;
-        return if i + 1 < s.len() { (s[i], s[i + 1]) } else { (0.0, 0.0) };
+        return if i + 1 < s.len() { (s.at(i), s.at(i + 1)) } else { (0.0, 0.0) };
     }
     let (new_l, new_r) = read_track_frame(&deck.track, deck.playhead);
     let (old_l, old_r, old_gain, frame, span) = {
@@ -3994,7 +3985,14 @@ fn hash_track(track: &PreparedTrack) -> [u8; 32] {
     hash.update(track.intro_bars.to_le_bytes());
     hash.update(track.outro_bars.to_le_bytes());
     hash.update(track.gain_linear.to_bits().to_le_bytes());
-    hash_f32_samples(&mut hash, &track.samples);
+    let (pcm, step) = track.samples.raw();
+    hash.update(step.to_bits().to_le_bytes());
+    let mut buf = Vec::with_capacity(16384);
+    for chunk in pcm.chunks(8192) {
+        buf.clear();
+        buf.extend(chunk.iter().flat_map(|s| s.to_le_bytes()));
+        hash.update(&buf);
+    }
     hash.finalize().into()
 }
 
@@ -4200,7 +4198,7 @@ fn finish_prepare(
     Ok(PreparedTrack {
         path: path.to_path_buf(),
         playlist_index: index,
-        samples: Arc::new(rendered),
+        samples: Arc::new(Pcm::from_f32(&rendered)),
         frames: out_frames,
         first_downbeat_out: first_downbeat_out.min(out_frames.saturating_sub(1)),
         outro_start_out,
@@ -4546,7 +4544,7 @@ mod tests {
     fn realtime_auto_transition_reports_the_final_clamped_entry() {
         let mut active = future_track(0);
         active.frames = 8;
-        active.samples = Arc::new(vec![0.25; 16]);
+        active.samples = Arc::new(Pcm::from(vec![0.25; 16]));
         active.first_downbeat_out = 0;
         active.outro_start_out = 0;
         active.outro_end_anchored_out = 0;
@@ -4554,7 +4552,7 @@ mod tests {
 
         let mut next = future_track(1);
         next.frames = 8;
-        next.samples = Arc::new(vec![0.5; 16]);
+        next.samples = Arc::new(Pcm::from(vec![0.5; 16]));
         next.first_downbeat_out = 7;
         next.intro_bars = 0;
 
@@ -4579,12 +4577,12 @@ mod tests {
             engine.bar_frames = 2.0;
             let active = engine.active.as_mut().unwrap();
             active.track.frames = 512;
-            active.track.samples = Arc::new(vec![0.25; 1024]);
+            active.track.samples = Arc::new(Pcm::from(vec![0.25; 1024]));
             active.track.outro_bars = 16;
             active.playhead = 16;
             let next = engine.next_track.as_mut().unwrap();
             next.frames = frames;
-            next.samples = Arc::new(vec![0.5; frames as usize * 2]);
+            next.samples = Arc::new(Pcm::from(vec![0.5; frames as usize * 2]));
             next.first_downbeat_out = 0;
             next.intro_bars = 64;
             engine.phase_align_ready = Some((16, 95, 0));
@@ -4603,12 +4601,12 @@ mod tests {
         engine.bar_frames = 2.0;
         let active = engine.active.as_mut().unwrap();
         active.track.frames = 512;
-        active.track.samples = Arc::new(vec![0.25; 1024]);
+        active.track.samples = Arc::new(Pcm::from(vec![0.25; 1024]));
         active.track.outro_bars = 8;
         active.playhead = 496;
         let next = engine.next_track.as_mut().unwrap();
         next.frames = 512;
-        next.samples = Arc::new(vec![0.5; 1024]);
+        next.samples = Arc::new(Pcm::from(vec![0.5; 1024]));
         next.first_downbeat_out = 0;
         next.intro_bars = 16;
         engine.phase_align_ready = Some((496, 511, 1));
@@ -4627,7 +4625,7 @@ mod tests {
     fn first_track_end_marker_still_starts_on_a_real_frame() {
         let mut first = future_track(0);
         first.frames = 8;
-        first.samples = Arc::new(vec![0.5; 16]);
+        first.samples = Arc::new(Pcm::from(vec![0.5; 16]));
         first.first_downbeat_out = u64::MAX;
         let mut engine = Engine::from_prepared(EngineOptions::default(), vec![first]).unwrap();
         assert_eq!(engine.active.as_ref().unwrap().playhead, 7);
@@ -4640,7 +4638,7 @@ mod tests {
     fn auto_near_end_correction_uses_a_one_frame_simple_fallback() {
         let mut active = future_track(0);
         active.frames = 16;
-        active.samples = Arc::new(vec![0.25; 32]);
+        active.samples = Arc::new(Pcm::from(vec![0.25; 32]));
         active.first_downbeat_out = 0;
         active.outro_start_out = 0;
         active.outro_end_anchored_out = 0;
@@ -4648,7 +4646,7 @@ mod tests {
 
         let mut next = future_track(1);
         next.frames = 8;
-        next.samples = Arc::new(vec![0.5; 16]);
+        next.samples = Arc::new(Pcm::from(vec![0.5; 16]));
         next.first_downbeat_out = 7;
         next.intro_bars = 16;
 
@@ -4674,11 +4672,11 @@ mod tests {
         let mut engine = phase_test_engine(true, 8, 44_100);
         let active = engine.active.as_mut().unwrap();
         active.track.frames = 16;
-        active.track.samples = Arc::new(vec![0.25; 32]);
+        active.track.samples = Arc::new(Pcm::from(vec![0.25; 32]));
         active.playhead = 14;
         let next = engine.next_track.as_mut().unwrap();
         next.frames = 16;
-        next.samples = Arc::new(vec![0.5; 32]);
+        next.samples = Arc::new(Pcm::from(vec![0.5; 32]));
         next.first_downbeat_out = 0;
         engine.poll_events();
 
@@ -4703,11 +4701,11 @@ mod tests {
         let mut engine = phase_test_engine(true, 8, 44_100);
         let active = engine.active.as_mut().unwrap();
         active.track.frames = 16;
-        active.track.samples = Arc::new(vec![0.25; 32]);
+        active.track.samples = Arc::new(Pcm::from(vec![0.25; 32]));
         active.playhead = 15;
         let next = engine.next_track.as_mut().unwrap();
         next.frames = 8;
-        next.samples = Arc::new(vec![0.5; 16]);
+        next.samples = Arc::new(Pcm::from(vec![0.5; 16]));
         next.first_downbeat_out = 8;
         engine.poll_events();
 
@@ -4733,12 +4731,12 @@ mod tests {
     fn from_prepared_rejects_empty_or_mismatched_pcm_before_starting() {
         let mut empty = future_track(0);
         empty.frames = 0;
-        empty.samples = Arc::new(Vec::new());
+        empty.samples = Arc::new(Pcm::from(Vec::<f32>::new()));
         assert!(Engine::from_prepared(EngineOptions::default(), vec![empty]).is_err());
 
         let mut mismatched = future_track(0);
         mismatched.frames = 8;
-        mismatched.samples = Arc::new(vec![0.25; 14]);
+        mismatched.samples = Arc::new(Pcm::from(vec![0.25; 14]));
         assert!(Engine::from_prepared(EngineOptions::default(), vec![mismatched]).is_err());
     }
 
@@ -4816,7 +4814,7 @@ mod tests {
                 let phase = i as f32 * 0.03;
                 [0.4 + 0.1 * phase.sin(), -0.3 + 0.1 * phase.cos()]
             }).collect());
-            let reference: Vec<_> = track.samples[6..].iter().map(|x| x * track.gain_linear).collect();
+            let reference: Vec<_> = track.samples.to_vec()[6..].iter().map(|x| x * track.gain_linear).collect();
             let options = EngineOptions { output_sample_rate: sample_rate, ..EngineOptions::default() };
             let mut fresh = Engine::from_prepared(options.clone(), vec![track.clone()]).unwrap();
             assert!(fresh.resume());
@@ -5100,7 +5098,7 @@ mod tests {
     fn upgrade_test_track(path: &str, frames: usize, sample: f32, gain: f32, preview: bool) -> PreparedTrack {
         PreparedTrack {
             path: PathBuf::from(path), playlist_index: 0,
-            samples: Arc::new(vec![sample; frames * 2]), frames: frames as u64,
+            samples: Arc::new(Pcm::from(vec![sample; frames * 2])), frames: frames as u64,
             first_downbeat_out: 0, outro_start_out: frames as u64,
             outro_end_anchored_out: frames as u64, intro_bars: 0, outro_bars: 0,
             gain_linear: gain, preview, head_only: false,
@@ -6047,10 +6045,10 @@ mod tests {
             let frames = span as usize + 48;
             let mut preview = upgrade_test_track("upgrade.wav", frames, 0.0, 0.5, true);
             let mut full = upgrade_test_track("upgrade.wav", frames, 0.0, 0.25, false);
-            Arc::make_mut(&mut preview.samples).chunks_exact_mut(2).enumerate()
-                .for_each(|(i, s)| s.fill(0.1 + i as f32 / 1000.0));
-            Arc::make_mut(&mut full.samples).chunks_exact_mut(2).enumerate()
-                .for_each(|(i, s)| s.fill(-0.7 + i as f32 / 2000.0));
+            Arc::make_mut(&mut preview.samples).edit(|samples| samples.chunks_exact_mut(2).enumerate()
+                .for_each(|(i, s)| s.fill(0.1 + i as f32 / 1000.0)));
+            Arc::make_mut(&mut full.samples).edit(|samples| samples.chunks_exact_mut(2).enumerate()
+                .for_each(|(i, s)| s.fill(-0.7 + i as f32 / 2000.0)));
             let mut options = EngineOptions::default();
             options.output_sample_rate = sr;
             options.loop_playlist = false;
@@ -6074,13 +6072,13 @@ mod tests {
                 assert_eq!(engine.render(&mut out), chunk);
                 rendered.extend_from_slice(&out);
             }
-            let old_at_arrival = preview.samples[arrival as usize * 2] * preview.gain_linear;
-            let full_at_arrival = full.samples[arrival as usize * 2] * full.gain_linear;
+            let old_at_arrival = preview.samples.to_vec()[arrival as usize * 2] * preview.gain_linear;
+            let full_at_arrival = full.samples.to_vec()[arrival as usize * 2] * full.gain_linear;
             assert_eq!(rendered[0], old_at_arrival, "{sr}Hz first frame uses old arrival waveform");
             assert_ne!(rendered[0], full_at_arrival, "hard replacement would fail this");
             let last = (span as usize - 1) * 2;
-            assert_eq!(rendered[last], full.samples[(arrival as usize + span as usize - 1) * 2] * full.gain_linear);
-            assert_eq!(rendered[span as usize * 2], full.samples[(arrival as usize + span as usize) * 2] * full.gain_linear);
+            assert_eq!(rendered[last], full.samples.to_vec()[(arrival as usize + span as usize - 1) * 2] * full.gain_linear);
+            assert_eq!(rendered[span as usize * 2], full.samples.to_vec()[(arrival as usize + span as usize) * 2] * full.gain_linear);
             assert!(engine.active.as_ref().unwrap().upgrade_fade.is_none());
         }
     }
@@ -6218,12 +6216,12 @@ mod tests {
                 let mut engine = phase_test_engine(true, intro, sample_rate);
                 engine.phase_align_rx = None;
                 engine.bar_frames = 2.0;
-                engine.active.as_mut().unwrap().track.samples = Arc::new(
-                    (0..512).flat_map(|_| [1.0, 0.0]).collect(),
-                );
-                engine.next_track.as_mut().unwrap().samples = Arc::new(
-                    (0..512).flat_map(|_| [0.0, 1.0]).collect(),
-                );
+                engine.active.as_mut().unwrap().track.samples = Arc::new(Pcm::from(
+                    (0..512).flat_map(|_| [1.0, 0.0]).collect::<Vec<f32>>(),
+                ));
+                engine.next_track.as_mut().unwrap().samples = Arc::new(Pcm::from(
+                    (0..512).flat_map(|_| [0.0, 1.0]).collect::<Vec<f32>>(),
+                ));
                 engine.begin_transition(0);
                 for _ in 0..4 {
                     let (left, right) = engine.render_one_frame();
@@ -7070,7 +7068,7 @@ mod tests {
     fn manual_planner_keeps_stable_markers_on_four_bar_grid() {
         for sr in [44_100, 48_000] {
             let audio = synth_track(180.0, 16, 32, 16, sr);
-            let samples = Arc::new(audio.samples);
+            let samples = Arc::new(Pcm::from(audio.samples));
             let bar = f64::from(sr) * 60.0 / 180.0 * 4.0;
             let frames = (samples.len() / 2) as u64;
             for beats in 0..=16u64 {
@@ -7446,7 +7444,7 @@ mod tests {
         let accepted = engine.nav_gen;
         assert_eq!(engine.manual_action, Some(NavAction::TransitionToNext));
         let mut replacement = engine.active.as_ref().unwrap().track.clone();
-        replacement.samples = Arc::new(vec![0.1; replacement.samples.len()]);
+        replacement.samples = Arc::new(Pcm::from(vec![0.1; replacement.samples.len()]));
         replacement.preview = false;
         let replacement_pcm = replacement.samples.clone();
         engine.apply_upgrade(replacement, None);
@@ -7466,7 +7464,7 @@ mod tests {
         engine.request_nav(NavAction::TransitionToNext);
         let accepted = engine.nav_gen;
         let mut replacement = engine.next_track.as_ref().unwrap().clone();
-        replacement.samples = Arc::new(vec![0.1; replacement.samples.len()]);
+        replacement.samples = Arc::new(Pcm::from(vec![0.1; replacement.samples.len()]));
         replacement.preview = false;
         let replacement_pcm = replacement.samples.clone();
         engine.apply_upgrade(replacement, None);
@@ -7485,7 +7483,7 @@ mod tests {
             &engine, NavAction::TransitionToNext, now + 4, 7)));
         let before = engine.nav_gen;
         let mut replacement = engine.next_track.as_ref().unwrap().clone();
-        replacement.samples = Arc::new(vec![0.1; replacement.samples.len()]);
+        replacement.samples = Arc::new(Pcm::from(vec![0.1; replacement.samples.len()]));
         replacement.preview = false;
         let replacement_pcm = replacement.samples.clone();
         engine.apply_upgrade(replacement, None);
@@ -7581,10 +7579,10 @@ mod tests {
             engine.manual_deadline = Some(now + 1);
             if replace_active {
                 let active = engine.active.as_mut().expect("active");
-                active.track.samples = Arc::new(vec![0.0; active.track.samples.len()]);
+                active.track.samples = Arc::new(Pcm::from(vec![0.0; active.track.samples.len()]));
             } else {
                 let target = engine.next_track.as_mut().expect("next");
-                target.samples = Arc::new(vec![0.0; target.samples.len()]);
+                target.samples = Arc::new(Pcm::from(vec![0.0; target.samples.len()]));
             }
 
             assert_eq!(engine.nav_gen, generation, "replacement did not cancel navigation");
@@ -7656,13 +7654,15 @@ mod tests {
         target[1] = -0.02;
         target[19 * 2] = 0.25;
         target[19 * 2 + 1] = -0.5;
+        let target = Pcm::from(target);
+        let expected = (target.at(19 * 2), target.at(19 * 2 + 1));
         engine.next_track.as_mut().unwrap().samples = Arc::new(target);
         let now = engine.active.as_ref().unwrap().playhead;
         engine.pending_nav = Some(PendingNav::Planned(controlled_manual_plan(
             &engine, NavAction::TransitionToNext, now, 19)));
         engine.tick_pending_nav();
         assert_eq!(engine.active.as_ref().unwrap().playhead, 19);
-        assert_eq!(engine.render_one_frame(), (0.25, -0.5));
+        assert_eq!(engine.render_one_frame(), expected);
     }
 }
 

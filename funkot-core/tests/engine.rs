@@ -74,7 +74,7 @@ fn trace_prepared_tracks() -> Vec<PreparedTrack> {
             PreparedTrack {
                 path: PathBuf::from(format!("trace-{index}.wav")),
                 playlist_index: index,
-                samples: Arc::new(samples),
+                samples: Arc::new(funkot_core::pcm::Pcm::from(samples)),
                 frames,
                 first_downbeat_out: 7,
                 outro_start_out: 20_000,
@@ -1192,7 +1192,7 @@ fn head_only_window_starts_at_first_downbeat() {
     );
 
     let half_sec = (0.5 * f64::from(options.output_sample_rate)) as usize;
-    let head_peak = h.samples[..(half_sec * 2).min(h.samples.len())]
+    let head_peak = h.samples.to_vec()[..(half_sec * 2).min(h.samples.len())]
         .iter()
         .fold(0.0f32, |m, &s| m.max(s.abs()));
     assert!(
@@ -1200,7 +1200,7 @@ fn head_only_window_starts_at_first_downbeat() {
         "head window should be audible near its start, got {head_peak}"
     );
 
-    let full_peak = full.samples[..(half_sec * 2).min(full.samples.len())]
+    let full_peak = full.samples.to_vec()[..(half_sec * 2).min(full.samples.len())]
         .iter()
         .fold(0.0f32, |m, &s| m.max(s.abs()));
     assert!(
@@ -1231,7 +1231,7 @@ fn head_only_tail_is_faded() {
     let total_frames = h.samples.len() / 2;
     let window_end = total_frames.saturating_sub(hundred_ms * 2);
     let window_start = window_end.saturating_sub(hundred_ms);
-    let before_fade_peak = h.samples[window_start * 2..window_end * 2]
+    let before_fade_peak = h.samples.to_vec()[window_start * 2..window_end * 2]
         .iter()
         .fold(0.0f32, |m, &s| m.max(s.abs()));
     assert!(
@@ -1239,7 +1239,7 @@ fn head_only_tail_is_faded() {
         "well before the fade window the tone must still be loud, got {before_fade_peak}"
     );
 
-    let last_frame = &h.samples[h.samples.len() - 2..];
+    let last_frame = &h.samples.to_vec()[h.samples.len() - 2..];
     assert_eq!(
         last_frame,
         &[0.0f32, 0.0f32],

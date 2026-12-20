@@ -337,7 +337,7 @@ fn run() -> Result<(), String> {
     let input_hashes: Vec<String> = args.files.iter().map(|path| sha256_file(path))
         .collect::<Result<_, _>>()?;
     let local_tempo = funkot_core::analysis::analyze_local_tempo(
-        &prepared[0].samples, request_frame, args.sample_rate, options.target_bpm(),
+        &prepared[0].samples.to_vec(), request_frame, args.sample_rate, options.target_bpm(),
     ).map(|t| json!({"bpm": t.bpm, "in_transition_range": t.in_transition_range}));
 
     let bar_frames = options.bar_frames().round() as u64;
@@ -575,7 +575,7 @@ mod tests {
             PreparedTrack {
                 path: PathBuf::from(format!("replay-{index}.wav")),
                 playlist_index: index,
-                samples: Arc::new(samples),
+                samples: Arc::new(funkot_core::pcm::Pcm::from(samples)),
                 frames,
                 first_downbeat_out: 7,
                 outro_start_out: frames.saturating_sub(4_000),
