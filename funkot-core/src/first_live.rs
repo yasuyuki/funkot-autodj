@@ -8,14 +8,17 @@ pub(crate) fn release_failed_permit(permit: FailedPermit) -> bool {
     permit == FailedPermit::Untransferred
 }
 
+/// An incoming preview is admitted only as a bridge: a non-head preview longer than its target
+/// (`incoming_extends`), which still awaits the full track. Anything else must be the full track.
 pub(crate) const fn upgrade_allowed(
     same_occurrence: bool,
     target_preview: bool,
     target_head_only: bool,
     target_failed: bool,
     incoming_preview: bool,
+    incoming_extends: bool,
 ) -> bool {
-    same_occurrence && target_preview && !target_head_only && !target_failed && !incoming_preview
+    same_occurrence && target_preview && !target_head_only && !target_failed && (!incoming_preview || incoming_extends)
 }
 
 

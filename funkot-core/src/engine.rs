@@ -110,6 +110,14 @@ pub struct PreparedTrack {
     pub head_only: bool,
 }
 
+impl PreparedTrack {
+    /// A first-track preview still waiting for its full buffer. Its markers stop at the
+    /// preview's end, which is not the track's outro, so it never starts a transition.
+    pub(crate) fn awaits_upgrade(&self) -> bool {
+        self.preview && !self.head_only
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FirstLiveReplayEvidence {
     pub playlist_index: usize,
@@ -721,7 +729,8 @@ fn energy_xcorr_at_win(a: &[f64], b: &[f64], lag: i64, win: usize) -> f64 {
 #[derive(Clone)]
 enum FailedAttempt {
     BeforeReady,
-    AfterPreview(Weak<Vec<f32>>),
+    /// Every preview PCM sent for this occurrence: the first preview and, when sent, its bridge.
+    AfterPreview(Vec<Weak<Vec<f32>>>),
 }
 
 impl FailedAttempt {
@@ -1303,7 +1312,7 @@ pub struct Engine {
     third_permit_armed: bool,
     loader_exhausted: bool,
     block_on_preview_upgrade: bool,
-    failed_preview: Option<Weak<Vec<f32>>>,
+    failed_preview: Vec<Weak<Vec<f32>>>,
     render_diagnostics: RenderDiagnostics,
     first_live_ready_frame: Option<u64>,
     first_live_full_adopted: bool,
@@ -1422,7 +1431,7 @@ impl Engine {
             third_permit_armed: false,
             loader_exhausted: false,
             block_on_preview_upgrade: true,
-            failed_preview: None,
+            failed_preview: Vec::new(),
             render_diagnostics: RenderDiagnostics::default(),
             first_live_ready_frame: None,
             first_live_full_adopted: false,
@@ -1541,7 +1550,7 @@ impl Engine {
             third_permit_armed: false,
             loader_exhausted: rest_empty,
             block_on_preview_upgrade: true,
-            failed_preview: None,
+            failed_preview: Vec::new(),
             render_diagnostics: RenderDiagnostics::default(),
             first_live_ready_frame: None,
             first_live_full_adopted: false,
@@ -1668,7 +1677,7 @@ impl Engine {
     fn resume_future_adoption(&mut self) {
         self.future_fence = None;
         if let Some(active) = self.active.as_ref().filter(|d| {
-            !d.track.head_only && d.playhead >= d.track.outro_start_out
+            !d.track.head_only && !d.track.awaits_upgrade() && d.playhead >= d.track.outro_start_out
         }) {
             self.awaiting_next_at_outro = true;
             self.outro_anchor = active.track.outro_start_out;
@@ -2827,8 +2836,8 @@ impl Engine {
                 Ok(LoaderMsg::Failed { index, path, message, attempt }) => {
                     let permit = attempt.permit();
                     if let FailedAttempt::AfterPreview(preview) = attempt {
-                        if self.failed_preview.is_none() {
-                            self.failed_preview = Some(preview);
+                        if self.failed_preview.is_empty() {
+                            self.failed_preview = preview;
                         }
                     }
                     self.pending_events
@@ -2851,8 +2860,8 @@ impl Engine {
 
     fn target_failed(&self, samples: &Arc<Vec<f32>>) -> bool {
         self.failed_preview
-            .as_ref()
-            .is_some_and(|failed| std::ptr::eq(failed.as_ptr(), Arc::as_ptr(samples)))
+            .iter()
+            .any(|failed| std::ptr::eq(failed.as_ptr(), Arc::as_ptr(samples)))
     }
 
     fn apply_upgrade(&mut self, track: PreparedTrack, provenance: Option<FirstLiveProvenance>) {
@@ -2863,6 +2872,7 @@ impl Engine {
                 deck.track.head_only,
                 self.target_failed(&deck.track.samples),
                 track.preview,
+                !track.head_only && track.frames > deck.track.frames,
             )
         });
         if active_allowed {
@@ -2871,6 +2881,7 @@ impl Engine {
             let preview_frames = deck.track.frames;
             let playlist_index = deck.track.playlist_index;
             let playhead = old_playhead.min(track.frames);
+            let full = !track.preview;
             let old = std::mem::replace(&mut deck.track, track);
             self.render_diagnostics.preview_upgrades = self
                 .render_diagnostics
@@ -2887,8 +2898,10 @@ impl Engine {
                 self.first_live_evidence = Some(provenance.evidence);
                 self.first_live_recipe = Some(provenance.recipe);
             }
-            self.first_live_full_adopted = true;
-            self.replay_upgrade_pending = false;
+            if full {
+                self.first_live_full_adopted = true;
+                self.replay_upgrade_pending = false;
+            }
             deck.playhead = playhead;
             deck.upgrade_fade = Some(UpgradeFade {
                 track: old,
@@ -2909,17 +2922,21 @@ impl Engine {
                 next.head_only,
                 self.target_failed(&next.samples),
                 track.preview,
+                !track.head_only && track.frames > next.frames,
             )
         });
         if next_allowed {
             let next = self.next_track.as_mut().expect("allowed queued track");
+            let full = !track.preview;
             let old = std::mem::replace(next, track);
             if let Some(provenance) = provenance {
                 self.pending_first_live_provenance = Some(provenance);
                 self.queued_first_live_upgrade_frame = Some(self.render_frame);
             }
-            self.first_live_full_adopted = true;
-            self.replay_upgrade_pending = false;
+            if full {
+                self.first_live_full_adopted = true;
+                self.replay_upgrade_pending = false;
+            }
             retire_prepared(old);
             self.clear_phase_align();
             self.replan_pending_nav();
@@ -2945,6 +2962,7 @@ impl Engine {
             initial.head_only,
             self.target_failed(&initial.samples),
             track.preview,
+            !track.head_only && track.frames > initial.frames,
         ) {
             retire_prepared(track);
             return;
@@ -2960,7 +2978,7 @@ impl Engine {
     fn preview_exhausted_awaiting_upgrade(&self) -> bool {
         self.active
             .as_ref()
-            .map(|d| d.track.preview && !d.track.head_only && d.playhead >= d.track.frames)
+            .map(|d| d.track.awaits_upgrade() && d.playhead >= d.track.frames)
             .unwrap_or(false)
     }
 
@@ -3099,7 +3117,7 @@ impl Engine {
             return;
         }
 
-        if active.playhead < active.track.outro_start_out {
+        if active.track.awaits_upgrade() || active.playhead < active.track.outro_start_out {
             return;
         }
 
@@ -3722,6 +3740,40 @@ fn prepare_track_head_only_with_shutdown(
 
 const FIRST_LIVE_HEAD_SECS: f64 = 20.0;
 
+/// How many times the measured preparation rate the bridge allows for. The rate comes from one
+/// short preview, and the full preparation shares the device with playback and other work.
+const FIRST_LIVE_BRIDGE_TIME_MARGIN: f64 = 2.0;
+
+/// Input frames of a bridge preview that keeps the first track audible until its full buffer is
+/// ready, or `None` when the first preview already lasts long enough or no bridge can help.
+///
+/// Preparation time grows with input length at the rate measured for the first preview. The
+/// first preview plays while the full track prepares; a bridge plays while the bridge and then
+/// the full track prepare, so it must last for both.
+fn first_live_bridge_frames(
+    head_frames: u64,
+    total_frames: u64,
+    head_output_secs: f64,
+    head_prepare_secs: f64,
+) -> Option<u64> {
+    if head_frames == 0 || head_frames >= total_frames {
+        return None;
+    }
+    let prepare_per_frame = FIRST_LIVE_BRIDGE_TIME_MARGIN * head_prepare_secs / head_frames as f64;
+    let output_per_frame = head_output_secs / head_frames as f64;
+    if !(prepare_per_frame.is_finite() && output_per_frame.is_finite()) || prepare_per_frame < 0.0 {
+        return None;
+    }
+    if prepare_per_frame * total_frames as f64 <= output_per_frame * head_frames as f64 {
+        return None;
+    }
+    if output_per_frame <= prepare_per_frame {
+        return None;
+    }
+    let bridge = (prepare_per_frame * total_frames as f64 / (output_per_frame - prepare_per_frame)).ceil();
+    (bridge < total_frames as f64).then(|| (bridge as u64).max(head_frames + 1))
+}
+
 fn prepare_first_live(
     options: &EngineOptions,
     path: &std::path::Path,
@@ -3785,16 +3837,48 @@ fn prepare_first_live(
             frames: head_frames,
             samples: buffer.samples[..head_frames as usize * 2].to_vec(),
         };
+        let started = std::time::Instant::now();
         match finish_prepare(options, path, index, head, &initial_analysis, true, false) {
             Ok(preview) => {
+                let prepare_secs = started.elapsed().as_secs_f64();
+                let output_secs = preview.frames as f64 / f64::from(options.output_sample_rate);
                 if capture_provenance {
                     preview_prepared_sha256 = Some(hash_track(&preview));
                 }
-                let failed_attempt = FailedAttempt::AfterPreview(Arc::downgrade(&preview.samples));
+                let preview_pcm = Arc::downgrade(&preview.samples);
+                let failed_attempt = FailedAttempt::AfterPreview(vec![preview_pcm.clone()]);
                 if !send_msg(tx, LoaderMsg::Ready(preview, None), shutdown) {
                     return false;
                 }
                 post_preview_failure = Some(failed_attempt);
+                // A recorded replay regenerates exactly the preview and the full track, so a
+                // capture keeps those two stages.
+                let bridge_frames = (!capture_provenance)
+                    .then(|| first_live_bridge_frames(head_frames, buffer.frames, output_secs, prepare_secs))
+                    .flatten();
+                if let Some(bridge_frames) = bridge_frames {
+                    if shutdown.load(Ordering::SeqCst) {
+                        return false;
+                    }
+                    let bridge = decode::AudioBuffer {
+                        sample_rate: buffer.sample_rate,
+                        frames: bridge_frames,
+                        samples: buffer.samples[..bridge_frames as usize * 2].to_vec(),
+                    };
+                    match finish_prepare(options, path, index, bridge, &initial_analysis, true, false) {
+                        Ok(bridge) => {
+                            let bridge_attempt = FailedAttempt::AfterPreview(vec![
+                                preview_pcm.clone(),
+                                Arc::downgrade(&bridge.samples),
+                            ]);
+                            if !send_msg(tx, LoaderMsg::Upgrade(bridge, None), shutdown) {
+                                return false;
+                            }
+                            post_preview_failure = Some(bridge_attempt);
+                        }
+                        Err(e) => warn!("first-live bridge for '{}' failed: {e}", path.display()),
+                    }
+                }
             }
             Err(e) => {
                 return send_msg(
@@ -5095,7 +5179,7 @@ mod tests {
             index: preview.playlist_index,
             path: preview.path.clone(),
             message: "final stretch failed".into(),
-            attempt: FailedAttempt::AfterPreview(Arc::downgrade(&preview.samples)),
+            attempt: FailedAttempt::AfterPreview(vec![Arc::downgrade(&preview.samples)]),
         })
             .unwrap();
         assert_eq!(engine.render(&mut [0.0; 2]), 1);
@@ -5132,7 +5216,7 @@ mod tests {
             index: preview.playlist_index,
             path: preview.path.clone(),
             message: "final stretch failed".into(),
-            attempt: FailedAttempt::AfterPreview(Arc::downgrade(&preview.samples)),
+            attempt: FailedAttempt::AfterPreview(vec![Arc::downgrade(&preview.samples)]),
         })
             .unwrap();
 
@@ -5185,7 +5269,7 @@ mod tests {
             index: preview.playlist_index,
             path: preview.path.clone(),
             message: "final stretch failed".into(),
-            attempt: FailedAttempt::AfterPreview(Arc::downgrade(&preview.samples)),
+            attempt: FailedAttempt::AfterPreview(vec![Arc::downgrade(&preview.samples)]),
         })
             .unwrap();
         engine.poll_events();
@@ -5228,12 +5312,17 @@ mod tests {
 
     #[test]
     fn upgrade_rejects_head_only_and_preview_payloads() {
-        for (head_only, incoming_preview) in [(true, false), (false, true)] {
+        // Head-only target; a preview no longer than the target; a longer but head-only payload.
+        for (head_only, incoming_preview, incoming_frames, incoming_head_only) in
+            [(true, false, 32, false), (false, true, 32, false), (false, true, 64, true)]
+        {
             let mut preview = upgrade_test_track("guarded-upgrade.wav", 32, 0.25, 1.0, true);
             preview.playlist_index = 7;
             preview.head_only = head_only;
-            let mut incoming = upgrade_test_track("guarded-upgrade.wav", 32, 0.5, 1.0, incoming_preview);
+            let mut incoming =
+                upgrade_test_track("guarded-upgrade.wav", incoming_frames, 0.5, 1.0, incoming_preview);
             incoming.playlist_index = 7;
+            incoming.head_only = incoming_head_only;
             let mut engine = Engine::from_prepared(EngineOptions::default(), vec![preview.clone()]).unwrap();
             let (messages, receiver) = mpsc::sync_channel(1);
             engine.loader_rx = receiver;
@@ -5289,7 +5378,7 @@ mod tests {
             index: preview.playlist_index,
             path: preview.path.clone(),
             message: "final stretch failed".into(),
-            attempt: FailedAttempt::AfterPreview(Arc::downgrade(&preview.samples)),
+            attempt: FailedAttempt::AfterPreview(vec![Arc::downgrade(&preview.samples)]),
         })
             .unwrap();
         engine.drain_loader();
@@ -5318,7 +5407,7 @@ mod tests {
             index: preview.playlist_index,
             path: preview.path.clone(),
             message: "final stretch failed".into(),
-            attempt: FailedAttempt::AfterPreview(Arc::downgrade(&preview.samples)),
+            attempt: FailedAttempt::AfterPreview(vec![Arc::downgrade(&preview.samples)]),
         })
             .unwrap();
         engine.drain_loader();
@@ -5358,7 +5447,7 @@ mod tests {
                     index: preview.playlist_index,
                     path: preview.path.clone(),
                     message: "final stretch failed".into(),
-                    attempt: FailedAttempt::AfterPreview(Arc::downgrade(&preview.samples)),
+                    attempt: FailedAttempt::AfterPreview(vec![Arc::downgrade(&preview.samples)]),
                 })
                     .unwrap();
                 assert!(engine.poll_events().iter().any(|event| matches!(
@@ -5420,7 +5509,7 @@ mod tests {
             index: preview.playlist_index,
             path: preview.path.clone(),
             message: "final stretch failed".into(),
-            attempt: FailedAttempt::AfterPreview(Arc::downgrade(&preview.samples)),
+            attempt: FailedAttempt::AfterPreview(vec![Arc::downgrade(&preview.samples)]),
         })
             .unwrap();
         engine.drain_loader();
@@ -5459,7 +5548,7 @@ mod tests {
             index: preview.playlist_index,
             path: preview.path.clone(),
             message: "final stretch failed".into(),
-            attempt: FailedAttempt::AfterPreview(Arc::downgrade(&preview.samples)),
+            attempt: FailedAttempt::AfterPreview(vec![Arc::downgrade(&preview.samples)]),
         })
             .unwrap();
         engine.drain_loader();
@@ -5475,6 +5564,137 @@ mod tests {
         engine.drain_loader();
         assert_eq!(permit_receiver.try_recv(), Ok(()));
         assert!(permit_receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn preview_end_before_upgrade_does_not_arm_the_outro_transition() {
+        // R4: the first-track preview runs out before its full decode and before the
+        // second track is ready. The preview's end is not the track's outro, so the
+        // transition must still wait for the full track's outro (#246).
+        let preview = upgrade_test_track("first.wav", 64, 0.25, 1.0, true);
+        let mut engine = Engine::from_prepared(EngineOptions::default(), vec![preview]).unwrap();
+        engine.set_realtime(true);
+        engine.bar_frames = 100.0;
+        let (tx, rx) = mpsc::sync_channel(2);
+        engine.loader_rx = rx;
+        engine.loader_exhausted = false;
+        let mut buffer = vec![0.0; 256];
+        engine.render(&mut buffer);
+        assert!(engine.render_diagnostics().preview_wait_frames > 0);
+
+        let mut full = upgrade_test_track("first.wav", 4_000, 0.5, 1.0, false);
+        full.outro_start_out = 3_000;
+        full.outro_bars = 8;
+        tx.send(LoaderMsg::Upgrade(full, None)).unwrap();
+        engine.render(&mut buffer);
+        let mut next = upgrade_test_track("second.wav", 4_000, 0.5, 1.0, false);
+        next.playlist_index = 1;
+        next.intro_bars = 8;
+        tx.send(LoaderMsg::Ready(next, None)).unwrap();
+
+        let mut seen = Vec::new();
+        for _ in 0..64 {
+            if !engine.active.as_ref().is_some_and(|deck| deck.track.playlist_index == 0 && deck.playhead + 128 < 3_000) {
+                break;
+            }
+            let before = engine.active.as_ref().map_or(0, |deck| deck.playhead);
+            engine.render(&mut buffer);
+            for event in engine.poll_events() {
+                seen.push(format!("{event:?}"));
+                assert!(!matches!(event, EngineEvent::TransitionStarted { .. }),
+                    "transition started after playhead {before}, before the outro at 3000: {seen:?}");
+            }
+        }
+        assert!(engine.active.as_ref().is_some_and(|deck| deck.playhead + 128 >= 3_000),
+            "the full track played up to its outro");
+    }
+
+    #[test]
+    fn first_live_bridge_covers_the_full_preparation_measured_on_the_r4() {
+        // R4, 1.0.0: 20 s of a 6:27 track (44.1 kHz) prepared in about 1 s into 18.2 s of
+        // output; the full track then took about 20 s, so the preview ran out (#217).
+        let head = 882_000;
+        let total = 17_084_207;
+        let bridge = first_live_bridge_frames(head, total, 18.18, 1.0).expect("bridge needed");
+        let prepare_per_frame = FIRST_LIVE_BRIDGE_TIME_MARGIN * 1.0 / head as f64;
+        let output_per_frame = 18.18 / head as f64;
+        assert!(bridge > head && bridge < total);
+        assert!(output_per_frame * bridge as f64 >= prepare_per_frame * (bridge + total) as f64,
+            "the bridge lasts while it and the full track prepare at the margin rate");
+        assert!(output_per_frame * ((bridge - 1) as f64) < prepare_per_frame * (bridge - 1 + total) as f64,
+            "the bridge is no longer than that");
+
+        assert_eq!(first_live_bridge_frames(head, total, 18.18, 0.02), None,
+            "a desktop-speed preparation finishes within the first preview");
+        assert_eq!(first_live_bridge_frames(head, head, 18.18, 1.0), None, "no preview, no bridge");
+        assert_eq!(first_live_bridge_frames(head, total, 18.18, 10.0), None,
+            "preparation slower than playback cannot be bridged");
+        assert_eq!(first_live_bridge_frames(head, head + 10, 18.18, 9.0), None,
+            "a bridge as long as the track is the full track");
+        assert_eq!(first_live_bridge_frames(head, total, f64::NAN, 1.0), None);
+    }
+
+    #[test]
+    fn bridge_preview_replaces_the_preview_and_still_awaits_the_full_track() {
+        let mut preview = upgrade_test_track("bridged.wav", 32, 0.25, 1.0, true);
+        preview.playlist_index = 7;
+        let mut bridge = upgrade_test_track("bridged.wav", 64, 0.5, 1.0, true);
+        bridge.playlist_index = 7;
+        let mut full = upgrade_test_track("bridged.wav", 128, 0.75, 1.0, false);
+        full.playlist_index = 7;
+        let mut engine = Engine::from_prepared(EngineOptions::default(), vec![preview.clone()]).unwrap();
+        let (messages, receiver) = mpsc::sync_channel(4);
+        engine.loader_rx = receiver;
+
+        messages.send(LoaderMsg::Upgrade(bridge.clone(), None)).unwrap();
+        messages.send(LoaderMsg::Upgrade(preview.clone(), None)).unwrap();
+        engine.drain_loader();
+        let active = engine.active.as_ref().unwrap();
+        assert!(Arc::ptr_eq(&active.track.samples, &bridge.samples),
+            "a longer preview of the same occurrence is adopted; a shorter one is not");
+        assert!(Arc::ptr_eq(&active.upgrade_fade.as_ref().expect("bridge fades in").track.samples,
+            &preview.samples));
+        assert!(active.track.awaits_upgrade());
+        assert!(!engine.is_first_live_full_ready());
+
+        messages.send(LoaderMsg::Upgrade(full.clone(), None)).unwrap();
+        messages.send(LoaderMsg::Upgrade(bridge.clone(), None)).unwrap();
+        engine.drain_loader();
+        let active = engine.active.as_ref().unwrap();
+        assert!(Arc::ptr_eq(&active.track.samples, &full.samples),
+            "the full track replaces the bridge, and a late bridge cannot replace it");
+        assert!(engine.is_first_live_full_ready());
+        assert_eq!(engine.render_diagnostics().preview_upgrades, 2);
+    }
+
+    #[test]
+    fn failure_after_a_bridge_ends_the_bridged_deck_at_its_eof() {
+        let mut preview = upgrade_test_track("bridge-failure.wav", 32, 0.25, 1.0, true);
+        preview.playlist_index = 7;
+        let mut bridge = upgrade_test_track("bridge-failure.wav", 64, 0.5, 1.0, true);
+        bridge.playlist_index = 7;
+        let mut engine = Engine::from_prepared(EngineOptions::default(), vec![preview.clone()]).unwrap();
+        engine.set_realtime(true);
+        let (messages, receiver) = mpsc::sync_channel(4);
+        engine.loader_rx = receiver;
+        engine.loader_exhausted = false;
+        messages.send(LoaderMsg::Upgrade(bridge.clone(), None)).unwrap();
+        messages.send(LoaderMsg::Failed {
+            index: 7,
+            path: bridge.path.clone(),
+            message: "full stretch failed".into(),
+            attempt: FailedAttempt::AfterPreview(vec![
+                Arc::downgrade(&preview.samples),
+                Arc::downgrade(&bridge.samples),
+            ]),
+        }).unwrap();
+        engine.drain_loader();
+        assert!(engine.target_failed(&engine.active.as_ref().unwrap().track.samples));
+
+        let mut buffer = vec![0.0; 256];
+        engine.render(&mut buffer);
+        assert!(engine.active.is_none(), "the failed bridge ends at EOF instead of waiting");
+        assert!(buffer[..64 * 2].iter().any(|s| *s != 0.0), "the bridge itself still plays");
     }
 
     #[test]
@@ -5740,11 +5960,14 @@ mod tests {
                 (true, [
                     LoaderMsg::Ready(preview, None),
                     LoaderMsg::Failed {
-                        attempt: FailedAttempt::AfterPreview(failed_preview),
+                        attempt: FailedAttempt::AfterPreview(failed_previews),
                         ..
                     },
                 ]) => {
                     assert!(preview.preview);
+                    let [failed_preview] = failed_previews.as_slice() else {
+                        panic!("one preview was sent, {} reported", failed_previews.len());
+                    };
                     let failed_preview = failed_preview.upgrade().expect("sent preview remains alive");
                     assert!(Arc::ptr_eq(&failed_preview, &preview.samples));
                 }
