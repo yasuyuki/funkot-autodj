@@ -182,8 +182,10 @@ def main():
                     ("receiver", "model", "CheckReceiver", "Invariant NoRetiredReceiverEffect is violated"),
                     ("failed_permit", "model", "HoldFailedPermit", "Invariant NoPrematurePermitRelease is violated"),
                     ("terminal_identity", "model", "KeepTerminal", "Invariant TerminalIdentitySafe is violated"),
+                    ("bridge_failure", "model", "ReportBridge", "Invariant TerminalIdentitySafe is violated"),
                     ("failure_resolution", "stable_resolution", "EndFailedPreview", "Temporal properties were violated"),
                     ("upgrade_stage", "robustness", "CheckUpgradeStage", "Invariant UpgradeSafe is violated"),
+                    ("bridge_extends", "robustness", "CheckBridgeExtends", "Invariant UpgradeSafe is violated"),
                     ("occurrence", "robustness", "CheckOccurrence", "Invariant UpgradeSafe is violated"),
                 ):
                     cfg = configs[base]

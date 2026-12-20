@@ -8,6 +8,12 @@ FIRST_LIVE_MUTATIONS = (
     ("first_live_stage", "first_live_proofs::upgrade_admission_all_facts",
      (("same_occurrence && target_preview", "same_occurrence && true"),),
      "duplicate_full_upgrade_keeps_the_first_full_pcm_and_preview_fade"),
+    ("first_live_bridge_stage", "first_live_proofs::upgrade_admission_all_facts",
+     (("(!incoming_preview || incoming_extends)", "true"),),
+     "bridge_preview_replaces_the_preview_and_still_awaits_the_full_track"),
+    ("first_live_bridge_admission", "first_live_proofs::upgrade_admission_all_facts",
+     (("(!incoming_preview || incoming_extends)", "!incoming_preview"),),
+     "bridge_preview_replaces_the_preview_and_still_awaits_the_full_track"),
     ("first_live_terminal", "first_live_proofs::upgrade_admission_all_facts",
      (("!target_failed", "true"),),
      "late_upgrade_after_final_preview_failure_does_not_revive_the_terminal_occurrence"),
@@ -25,6 +31,8 @@ FIRST_LIVE_ENGINE_MUTATIONS = (
      "future_commit_retires_prepared_preparing_and_old_messages_and_permits"),
     ("first_live_producer", None, (),
      "prepare_first_live_reports_preview_permit_transfer_only_after_ready"),
+    ("first_live_outro_wait", None, (),
+     "preview_end_before_upgrade_does_not_arm_the_outro_transition"),
 )
 ENGINE_MUTATION_EDITS = {
     "first_live_receiver": (("funkot-core/src/engine.rs",
@@ -33,4 +41,7 @@ ENGINE_MUTATION_EDITS = {
     "first_live_producer": (("funkot-core/src/engine.rs",
                              "post_preview_failure = Some(failed_attempt);",
                              "post_preview_failure = None;"),),
+    "first_live_outro_wait": (("funkot-core/src/engine.rs",
+                               "if active.track.awaits_upgrade() || active.playhead < active.track.outro_start_out {",
+                               "if active.playhead < active.track.outro_start_out {"),),
 }

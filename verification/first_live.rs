@@ -10,21 +10,24 @@ fn upgrade_admission_all_facts() {
     let head_only: bool = kani::any();
     let failed: bool = kani::any();
     let incoming_preview: bool = kani::any();
-    let apply = upgrade_allowed(same, preview, head_only, failed, incoming_preview);
+    let incoming_extends: bool = kani::any();
+    let apply = upgrade_allowed(same, preview, head_only, failed, incoming_preview, incoming_extends);
+    let later_stage = !incoming_preview || incoming_extends;
     if apply {
-        assert!(same && preview && !head_only && !failed && !incoming_preview);
+        assert!(same && preview && !head_only && !failed && later_stage);
     }
-    if same && preview && !head_only && !failed && !incoming_preview {
+    if same && preview && !head_only && !failed && later_stage {
         assert!(apply);
     }
     if apply {
-        assert!(!upgrade_allowed(same, false, head_only, failed, incoming_preview));
+        assert!(!upgrade_allowed(same, false, head_only, failed, incoming_preview, incoming_extends));
     }
-    kani::cover!(apply);
+    kani::cover!(apply && !incoming_preview);
+    kani::cover!(apply && incoming_preview);
     kani::cover!(!same && !apply);
     kani::cover!(head_only && !apply);
     kani::cover!(failed && !apply);
-    kani::cover!(incoming_preview && !apply);
+    kani::cover!(incoming_preview && !incoming_extends && !apply);
     kani::cover!(!preview && !apply);
 }
 

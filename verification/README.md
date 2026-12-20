@@ -196,10 +196,13 @@ in player #112; first-live lifecycle is covered below.
 
 The existing Kani entry also imports `funkot-core/src/first_live.rs` directly.
 Its four harnesses quantify independent boolean facts, both `FailedPermit`
-variants and every `usize` remaining-output count, with 6, 8, 2 and 4 reachable
+variants and every `usize` remaining-output count, with 7, 8, 2 and 4 reachable
 covers. Upgrade admission requires the same
-occurrence, an unfailed non-head preview, and a full incoming buffer. Repeated
-full messages cannot replace already adopted PCM or restart its fade. Wait
+occurrence, an unfailed non-head preview, and either a full incoming buffer or a
+bridge: an incoming non-head preview longer than its target (`incoming_extends`,
+computed by the Engine from `head_only` and frame counts). Repeated
+full messages cannot replace already adopted PCM or restart its fade, and an
+equal, shorter or head-only preview cannot replace a preview or bridge. Wait
 classification ends a terminal preview at EOF, keeps head-only outside upgrade
 wait, and never selects sleeping polling for realtime or scheduled replay.
 Stopped/finished engines select no wait. The permit predicate returns a slot
@@ -239,15 +242,18 @@ also includes the new Kani harnesses and isolated production mutations.
 ### Message ownership and terminal preview
 
 `Ready` transfers its preparation permit to the buffer. `Upgrade` uses that
-same slot. A final Failed after preview Ready carries a private
-`AfterPreview(Weak<PCM>)` payload and never releases another permit. The producer
-captures that identity on the loader thread before sending Ready. Failures
+same slot, and so does a bridge Upgrade. A final Failed after preview Ready
+carries a private `AfterPreview(Vec<Weak<PCM>>)` payload naming every preview PCM
+the producer sent (the preview, then the bridge when one was sent) and never
+releases another permit. The producer captures each identity on the loader thread
+before sending it. Whether the Engine adopted the bridge does not change the
+payload, so a preview left in history after a rejected bridge is still terminal. Failures
 before Ready, ordinary full prepares and head-only prepares use `BeforeReady`
 and release their untransferred permit. A short first-live file has no preview
 Ready and follows that same rule. Revoking the queued preview already returns
 its slot, so the later final failure must still release nothing.
 
-The Engine retains the failed preview's Weak identity for its lifetime. It
+The Engine retains the failed previews' Weak identities for its lifetime. It
 keeps no PCM payload alive and prevents allocation-address reuse. Moving that
 buffer through history, Prev and source replacement preserves its terminal
 status. The remaining head stays playable; at EOF the Engine retires it and
@@ -264,6 +270,9 @@ stateDiagram-v2
     QueuedPreview --> Revoked: revoke returns permit
     QueuedPreview --> Full: Upgrade
     ActivePreview --> Full: Upgrade preserves playhead
+    ActivePreview --> ActiveBridge: longer preview Upgrade
+    ActiveBridge --> Full: Upgrade preserves playhead
+    ActiveBridge --> TerminalPreview: final Failed names the bridge
     QueuedPreview --> TerminalPreview: final Failed, no permit return
     ActivePreview --> TerminalPreview: final Failed, no permit return
     Revoked --> Retired: final Failed, no permit return
@@ -287,13 +296,15 @@ and cannot create another non-head first-live preview.
 
 Head-only retains the real 12-head prefetch allowance and its resulting permit
 capacity. The bounded inputs do not enumerate a completely filled head queue.
-The frame abstraction has preview/head length one and full length two; native
+The frame abstraction has preview/head length one, bridge length two and full
+length three; native
 replay tests cover actual frame and PCM adapters. This does not prove arbitrary
 buffer lengths, audio content, allocation behavior or throughput.
 
 `FirstLive.cfg` checks safety across legal capacity-one FIFO producer order.
 `FirstLiveRobust.cfg` separately injects one extra Upgrade, choosing a duplicate
-full, wrong-index full, wrong-path full, preview or head-only payload, including
+full, wrong-index full, wrong-path full, preview or head-only payload, or a
+duplicate of a bridge the producer sent, including
 arrival before Ready or after failure/adoption. Those are
 robustness inputs, not messages emitted by the current producer. It does not
 assume that arbitrary lost or reordered messages retain progress.
@@ -307,7 +318,7 @@ explicit stutter actions. TLC deadlock checking stays enabled elsewhere.
 
 | Model action | Product boundary and native evidence |
 |---|---|
-| `Acquire`, `SendPrepared`, `SendFinal` | `loader_main_mode`, `wait_permit`, `prepare_first_live` and `send_msg`: one acquired slot, Ready success, then Upgrade or stage-tagged Failed. |
+| `Acquire`, `SendPrepared`, `SendBridge`, `SendFinal` | `loader_main_mode`, `wait_permit`, `prepare_first_live` and `send_msg`: one acquired slot, Ready success, an optional bridge Upgrade, then Upgrade or stage-tagged Failed naming every sent preview PCM. |
 | `Consume` Ready / `Revoke` | `drain_loader`, `take_next`, `revoke_next`: queued buffer ownership and one return on revocation. |
 | `Consume` Failed | Failure-stage permit decision and Weak terminal identity; final failure must not return a transferred slot. |
 | `ApplyUpgrade` | `upgrade_allowed`, `apply_upgrade`, `apply_queued_first_live_upgrade`: occurrence, stage and terminal guards before any PCM/fade mutation. |
@@ -319,15 +330,33 @@ explicit stutter actions. TLC deadlock checking stays enabled elsewhere.
 The transferred-permit invariant compares actual credit values before and after
 final failure, including a revoked preview; it is not global permit conservation.
 Head-only mode is fixed per run. The isolated model variants break receiver
-selection, transferred-permit ownership, terminal identity retention, failed-preview EOF resolution, Upgrade
-stage and occurrence checks. Each must produce its named safety or temporal
+selection, transferred-permit ownership, terminal identity retention, bridge
+identity in the final failure (`ReportBridge`), failed-preview EOF resolution, Upgrade
+stage, bridge length (`CheckBridgeExtends`) and occurrence checks. Each must produce its named safety or temporal
 counterexample. Production mutations in `first_live_mutations.py` must fail
 completed Kani assertions and the named Engine tests where an observable native
 adapter is provided. Stop/realtime decision mutations are checked directly by
 Kani; the render entry has additional independent stop guards. The receiver
 variant is native-only because receiver exchange is not a pure function. The
 producer-stage variant must fail the synthetic preparation adapter, which checks
-actual Ready/Failed order and the Weak payload.
+actual Ready/Failed order and the Weak payload. The bridge-stage and
+bridge-admission variants open the guard to every preview and close it to
+bridges; both must fail Kani and the Engine bridge regression.
+
+The producer sends a bridge only when the preview's measured preparation time,
+doubled, says the full track would not be ready before the preview ends
+(`first_live_bridge_frames`). The model leaves that choice nondeterministic;
+native tests check the sizing on R4 measurements and the Engine's bridge
+adoption and failure. No test forces the timing in `prepare_first_live` itself,
+so device diagnostics (`preview_upgrades`, `preview_wait_frames`) are the
+evidence that the producer sends it. Provenance capture never sends a bridge,
+so recorded replays keep the preview/full pair they regenerate.
+
+A preview or bridge awaiting its full track never starts, arms or resumes the
+automatic outro transition: its markers end at the preview's end, not the
+track's outro. That is outside both models; the `first_live_outro_wait` Engine
+mutation removes the guard and must fail
+`preview_end_before_upgrade_does_not_arm_the_outro_transition`.
 Transport-assumption diagnostics separately inject duplicate Ready, duplicate
 BeforeReady Failed and premature Exhausted. Their counterexamples describe
 unsupported channel inputs, not product traces: the real worker has one sender
