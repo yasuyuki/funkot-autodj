@@ -1289,6 +1289,7 @@ pub struct Engine {
     next_track: Option<PreparedTrack>,
     head_queue: VecDeque<PreparedTrack>,
     last_track: Option<PreparedTrack>,
+    retain_history: bool,
     active: Option<Deck>,
     prev: Option<Deck>,
     transition: Option<ActiveTransition>,
@@ -1348,6 +1349,16 @@ impl Engine {
     /// prepare instead of owning a fixed `Vec<PathBuf>`. Lets a host manage an
     /// editable queue (append/reorder/remove) without restarting the engine.
     pub fn new_with_source(options: EngineOptions, source: Box<dyn TrackSource>) -> Result<Self> {
+        Self::with_source_history(options, source, true)
+    }
+
+    /// Prepare the next track during fades, but discard outgoing PCM afterwards.
+    /// Previous-track navigation is unavailable on this engine.
+    pub fn new_forward_only(options: EngineOptions, source: Box<dyn TrackSource>) -> Result<Self> {
+        Self::with_source_history(options, source, false)
+    }
+
+    fn with_source_history(options: EngineOptions, source: Box<dyn TrackSource>, retain_history: bool) -> Result<Self> {
         if options.output_sample_rate == 0 {
             return Err(Error::Engine("output_sample_rate must be > 0".into()));
         }
@@ -1397,6 +1408,7 @@ impl Engine {
             next_track: None,
             head_queue: VecDeque::new(),
             last_track: None,
+            retain_history,
             active: None,
             prev: None,
             transition: None,
@@ -1515,6 +1527,7 @@ impl Engine {
             next_track: second,
             head_queue: VecDeque::new(),
             last_track: None,
+            retain_history: true,
             active: None,
             prev: None,
             transition: None,
@@ -2090,7 +2103,22 @@ impl Engine {
         }
     }
 
+    fn release_outgoing_slot(&mut self) {
+        // A fade already granted the loader a temporary third slot. A hard
+        // jump without a fade still owes the loader one regular slot.
+        if !self.retain_history && self.third_permit_armed {
+            self.third_permit_armed = false;
+        } else {
+            self.release_permit();
+        }
+    }
+
     fn push_history(&mut self, track: PreparedTrack) {
+        if !self.retain_history {
+            self.release_outgoing_slot();
+            retire_prepared(track);
+            return;
+        }
         if self.manual_action == Some(NavAction::TransitionToPrev) {
             self.cancel_pending_nav();
         }
@@ -2537,7 +2565,7 @@ impl Engine {
                 active.track.playlist_index == deck.track.playlist_index
                     && active.track.path == deck.track.path
             });
-            if !shared { self.release_permit(); }
+            if !shared { self.release_outgoing_slot(); }
             retire_deck(deck);
         }
         self.clear_phase_align();
@@ -6996,6 +7024,60 @@ mod tests {
         engine.tick_pending_nav();
         assert!(engine.transition.is_none());
         assert!(engine.pending_nav.is_none());
+    }
+
+    #[test]
+    fn forward_only_jump_during_fade_releases_pcm_and_keeps_loading() {
+        let tracks = (0..5).map(|i| phase_test_track(i, 8, 16)).collect();
+        let mut engine = Engine::from_prepared(EngineOptions::default(), tracks).unwrap();
+        engine.retain_history = false;
+        engine.set_realtime(true);
+        engine.bar_frames = 2.0;
+        let outgoing = Arc::downgrade(&engine.active.as_ref().unwrap().track.samples);
+        engine.begin_transition(0);
+        wait_future(&mut engine);
+        assert!(outgoing.upgrade().is_some());
+        for index in 2..=4 {
+            engine.execute_jump(NavAction::JumpToNextIntro, None);
+            assert_eq!(engine.current_index(), Some(index));
+            if index < 4 { wait_future(&mut engine); }
+        }
+        for _ in 0..200 {
+            if outgoing.upgrade().is_none() { return; }
+            thread::sleep(Duration::from_millis(2));
+        }
+        panic!("outgoing PCM still held after interrupted fade");
+    }
+
+    #[test]
+    fn forward_only_fades_match_audio_and_refill_once_per_track() {
+        let mut engine = phase_test_engine(true, 8, 44_100);
+        let mut reference = phase_test_engine(true, 8, 44_100);
+        engine.retain_history = false;
+        let (tx, rx) = mpsc::sync_channel(3);
+        engine.permit_tx = Some(tx);
+        for index in 1..=3 {
+            for player in [&mut engine, &mut reference] {
+                player.bar_frames = 2.0;
+                player.active.as_mut().unwrap().playhead = 16;
+                player.begin_transition(0);
+                assert_eq!(player.current_index(), Some(index));
+                assert!(player.prev.is_some());
+                player.next_track = Some(phase_test_track(index + 1, 8, 16));
+            }
+            assert_eq!(rx.try_recv(), Ok(()));
+            for _ in 0..4 {
+                assert_eq!(engine.render_one_frame(), reference.render_one_frame());
+            }
+            assert!(engine.prev.is_none() && engine.last_track.is_none());
+            assert!(reference.last_track.is_some());
+            assert!(rx.try_recv().is_err());
+        }
+        engine.execute_jump(NavAction::JumpToNextIntro, None);
+        assert_eq!(engine.current_index(), Some(4));
+        assert!(engine.last_track.is_none());
+        assert_eq!(rx.try_recv(), Ok(()));
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]
