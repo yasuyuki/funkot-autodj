@@ -62,14 +62,6 @@ pub struct ClassifyScores {
     pub tail_z_ratio: f64,
     #[serde(with = "serde_inf_f64")]
     pub tail_half_ratio: f64,
-    /// Comb score at 2/3 of the head grid tempo over the grid's own, measured
-    /// only for a grid above the nominal band (`0.0` otherwise). `+inf` when
-    /// the head grid carries no signal. Absent in v15 entries, which
-    /// read as `0.0` until they are reanalyzed.
-    #[serde(default, with = "serde_inf_f64")]
-    pub head_two_thirds_ratio: f64,
-    #[serde(default, with = "serde_inf_f64")]
-    pub tail_two_thirds_ratio: f64,
 }
 
 /// serde_json writes non-finite `f64` as `null` but cannot read `null` back as `f64`; read `null` as `+inf`.
@@ -363,8 +355,6 @@ mod classify_scores_serde_tests {
             tail_z: 9.0,
             tail_z_ratio: 0.9,
             tail_half_ratio: 0.5,
-            head_two_thirds_ratio: 0.5,
-            tail_two_thirds_ratio: 0.5,
         };
         let a = minimal_analysis(Some(scores));
         let json = serde_json::to_string(&a).expect("serialize");

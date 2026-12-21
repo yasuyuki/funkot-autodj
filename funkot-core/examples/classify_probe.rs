@@ -116,9 +116,7 @@ impl Opts {
 ///   `z`     normalised comb score at the grid period
 ///   `rat`   `z` as a fraction of the best normalised score in 100-210
 ///   `half`  normalised score one metrical level down, over `z`
-///   `2/3`   normalised score at 2/3 of the grid tempo, over `z`
-const HEADER: &str =
-    "funkot\th_bpm\th_z\th_rat\th_half\th_2/3\tt_bpm\tt_z\tt_rat\tt_half\tt_2/3\tfile";
+const HEADER: &str = "funkot\th_bpm\th_z\th_rat\th_half\tt_bpm\tt_z\tt_rat\tt_half\tfile";
 
 fn run(opts: &Opts) -> Result<(), String> {
     let mut tracks: Vec<PathBuf> = Vec::new();
@@ -241,11 +239,12 @@ fn side_cols(s: &analysis::SideProbe) -> String {
         Some(b) => format!("{b:.2}"),
         None => "-".to_string(),
     };
-    let ratio = |r: f64| if r.is_finite() { format!("{r:.3}") } else { "inf".to_string() };
-    format!(
-        "{}\t{:.2}\t{:.3}\t{}\t{}",
-        bpm, s.z, s.z_ratio, ratio(s.half_ratio), ratio(s.two_thirds_ratio)
-    )
+    let half = if s.half_ratio.is_finite() {
+        format!("{:.3}", s.half_ratio)
+    } else {
+        "inf".to_string()
+    };
+    format!("{}\t{:.2}\t{:.3}\t{}", bpm, s.z, s.z_ratio, half)
 }
 
 fn load_playlist(path: &Path) -> Result<Vec<PathBuf>, String> {

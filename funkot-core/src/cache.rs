@@ -15,8 +15,10 @@ use crate::{
 /// Cache format version; bump when the analyzer changes incompatibly.
 /// 16: the source-tempo grid reaches 210 BPM, so pre-accelerated Funkot gets
 /// its real tempo and verdict.
-pub const CACHE_VERSION: u32 = 16;
-const PREVIOUS_CACHE_VERSION: u32 = 15;
+/// 17: an accelerated estimate that is a 3:2 alias of a 128–140 BPM side
+/// falls back to the nominal band instead of being vetoed as non-Funkot.
+pub const CACHE_VERSION: u32 = 17;
+const PREVIOUS_CACHE_VERSION: u32 = 16;
 
 const HASH_CHUNK: u64 = 64 * 1024;
 
@@ -132,7 +134,7 @@ fn read_entry(path: &Path) -> std::result::Result<CacheLookup, ReadError> {
     Ok(CacheLookup::Hit(analysis))
 }
 
-/// Read with diagnostics. v15 hits require reanalysis and retain their version.
+/// Read with diagnostics. v16 hits require reanalysis and retain their version.
 /// Missing entries and unsupported versions are ordinary outcomes; invalid
 /// hashes, conflicting manual modes, corrupt JSON and I/O failures are errors.
 /// This performs file I/O and must not run in an audio callback.
@@ -146,7 +148,7 @@ pub fn load_checked(cache_dir: &Path, hash: &str) -> Result<CacheLookup> {
 /// caches and propagate read errors without running analysis;
 /// this compatibility lookup is also used by polling callers and does not log.
 /// Stored classify scores are re-evaluated against the current verdict rule.
-/// A v15 hit remains incomplete until successful reanalysis.
+/// A v16 hit remains incomplete until successful reanalysis.
 pub fn load(cache_dir: &Path, hash: &str) -> Option<TrackAnalysis> {
     match load_checked(cache_dir, hash) {
         Ok(CacheLookup::Hit(analysis)) => Some(analysis),
@@ -1168,8 +1170,6 @@ mod tests {
             tail_z: 9.0,
             tail_z_ratio: 1.0,
             tail_half_ratio: 0.8,
-            head_two_thirds_ratio: 0.5,
-            tail_two_thirds_ratio: 0.5,
         });
         store(dir.path(), hash, &analysis).unwrap();
 
