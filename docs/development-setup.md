@@ -49,7 +49,23 @@ RUST_TEST_THREADS=1 ./dev.sh cargo test --workspace --release
 
 Notes:
 
-- The first run builds the `funkot-autodj-dev` image.
+- The first run, and the first run after a Dockerfile change, builds the `funkot-autodj-dev` image.
+- Checkouts share the `funkot-target` Cargo target volume. `DEV_TARGET_PREFIX` selects
+  a separate volume. Compatible registry dependencies remain compiled across checkout
+  switches. The target remains shared after an individual checkout is released.
+- `tools/dev_source_guard.py` checks the bytes of local rustc inputs and build-script
+  tracked inputs, including tracked directories. It invalidates affected local Cargo
+  fingerprints when those bytes change, even when inode, size and mtime are unchanged.
+  A target-wide lock covers checking, command execution and the source record update.
+  Keep source inputs stable during each command, as with ordinary Cargo builds.
+  Use the current `dev.sh` and guard when comparing older trees. Direct execution of a
+  known stale target executable is refused. The regression check is
+  `./scripts/test-dev-source-attribution.sh`.
+- Optional managed WAV ownership uses host Python 3 and a short-lived local socket through `dev.sh`.
+  The container contains Python for the fixed registration client; it does not receive the host lifecycle
+  state or PID namespace. The ordinary unmanaged Docker workflow needs no lifecycle installation.
+  The bridge unit check is `python3 -B -m unittest discover -s tools -p test_dev_owner_context.py`.
+  See [WAV ownership](local-data.md#wav-生成物の受入と回収) for the receipt and completion contract.
 - CLI transition-clip tests use the existing `--jobs 2` prepare-first path. At accelerated render speed, the streaming loader can legitimately reach the end before the next track is ready; serial test scheduling alone did not make clip assertions deterministic.
 - Without a real audio library, tests that need external tracks may **skip** and the suite can still finish green.
 
@@ -66,7 +82,7 @@ NDK/API constants or CI's LLVM installer. Rust changes must keep all Dockerfiles
 and CI aligned; the dependency-policy job checks this before merge.
 
 For candidates without compiling or building a container, use an installed
-Cargo matching CI's `RUST_VERSION`, from the repository root:
+Cargo matching the version in `rust-toolchain.toml`, from the repository root:
 
 ```sh
 cargo update --dry-run
@@ -112,7 +128,8 @@ Hand-made labels and private evaluation artifacts are **not** required for a pub
 
 ## Container package reproducibility
 
-The development image currently uses `rust:1.93-slim-trixie`; its apt package
+The development image uses the exact Rust version from `rust-toolchain.toml`
+(`rust:<version>-slim-trixie`); its apt package
 versions are intentionally not pinned. This keeps security updates available,
 but a historical image cannot yet be rebuilt bit-for-bit. Track a future
 container-only change that chooses and documents one of these approaches:
@@ -122,5 +139,5 @@ container-only change that chooses and documents one of these approaches:
 - record resolved apt versions in a build artifact together with the base digest.
 
 Do not freeze package versions indefinitely merely to make an old build
-available. That future change must keep the Rust 1.93 toolchain and verify a
+available. That future change must keep the Rust version pinned in `rust-toolchain.toml` and verify a
 fresh `./dev.sh` build after any base-image, snapshot, or package update.

@@ -13,15 +13,8 @@ use crate::{
 };
 
 /// Cache format version; bump when the analyzer changes incompatibly.
-///
-/// 10: `outro_bars` is now `outro_structure_bars + OUTRO_LEAD_BARS` on every
-/// track (`analysis::outro_trigger_bars`). Version 9 entries carry triggers
-/// from the old conditional rule, which collapsed onto the structural
-/// boundary on tracks whose outro starts 64 bars from the end — the
-/// transition ran inside the outro there.
-/// 14: head/tail classify scores (`ClassifyScores`: z / z_ratio / half_ratio)
-/// are stored on `TrackAnalysis` so threshold retunes need no re-decode.
-pub const CACHE_VERSION: u32 = 14;
+pub const CACHE_VERSION: u32 = 15;
+const PREVIOUS_CACHE_VERSION: u32 = 14;
 
 const HASH_CHUNK: u64 = 64 * 1024;
 
@@ -47,7 +40,6 @@ pub fn content_hash(path: &Path) -> Result<String> {
 
     if len > HASH_CHUNK {
         let last_len = HASH_CHUNK.min(len) as usize;
-        // When len <= 128 KiB the last window overlaps the first; still hash as specified.
         let start = len.saturating_sub(HASH_CHUNK);
         file.seek(SeekFrom::Start(start))
             .map_err(|e| Error::Cache(format!("cannot seek in '{}': {e}", path.display())))?;
@@ -59,7 +51,7 @@ pub fn content_hash(path: &Path) -> Result<String> {
     Ok(hex_encode(&hasher.finalize()))
 }
 
-fn hex_encode(bytes: &[u8]) -> String {
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut s = String::with_capacity(bytes.len() * 2);
     for &b in bytes {
@@ -94,6 +86,7 @@ pub enum CacheLookup {
 enum ReadError {
     Io(std::io::Error),
     Json(serde_json::Error),
+    ConflictingManualOutros,
 }
 
 impl ReadError {
@@ -101,6 +94,9 @@ impl ReadError {
         match self {
             Self::Io(e) => Error::Cache(format!("cannot read cache '{}': {e}", path.display())),
             Self::Json(e) => Error::Cache(format!("corrupt cache JSON '{}': {e}", path.display())),
+            Self::ConflictingManualOutros => Error::Cache(format!(
+                "cache '{}' has conflicting manual trigger and structure", path.display()
+            )),
         }
     }
 }
@@ -112,17 +108,31 @@ fn read_entry(path: &Path) -> std::result::Result<CacheLookup, ReadError> {
         Err(e) => return Err(ReadError::Io(e)),
     };
     let mut analysis: TrackAnalysis = serde_json::from_slice(&data).map_err(ReadError::Json)?;
-    if analysis.version != CACHE_VERSION {
-        return Ok(CacheLookup::VersionMismatch(analysis.version));
+    match analysis.version {
+        CACHE_VERSION => {}
+        PREVIOUS_CACHE_VERSION => analysis.needs_reanalysis = true,
+        version => return Ok(CacheLookup::VersionMismatch(version)),
+    }
+    if analysis.outro_bars_manual && analysis.outro_structure_bars_manual {
+        return Err(ReadError::ConflictingManualOutros);
     }
     if let Some(ref scores) = analysis.classify_scores {
         analysis.is_funkot = scores.verdict();
     }
+    if automatic_both_low_geometry_is_impossible(&analysis) {
+        analysis.needs_reanalysis = true;
+    }
+    if !analysis.outro_bars_manual
+        && analysis.outro_bars > track_bars_or_estimate(&analysis).saturating_sub(analysis.intro_bars)
+    {
+        derive_outro_from_structure(&mut analysis);
+    }
     Ok(CacheLookup::Hit(analysis))
 }
 
-/// Read with diagnostics: missing/obsolete entries are ordinary outcomes; invalid
-/// hashes, corrupt JSON and I/O failures are errors identifying the operation.
+/// Read with diagnostics. v14 hits require reanalysis and retain their version.
+/// Missing entries and unsupported versions are ordinary outcomes; invalid
+/// hashes, conflicting manual modes, corrupt JSON and I/O failures are errors.
 /// This performs file I/O and must not run in an audio callback.
 pub fn load_checked(cache_dir: &Path, hash: &str) -> Result<CacheLookup> {
     let path = cache_path(cache_dir, hash)?;
@@ -131,9 +141,10 @@ pub fn load_checked(cache_dir: &Path, hash: &str) -> Result<CacheLookup> {
 
 /// Load a cached analysis, retaining the original quiet `Option` cache-miss API.
 /// Use [`load_checked`] for diagnostics. Analysis entry points report corrupt
-/// caches when repairing them and propagate I/O errors without running analysis;
+/// caches and propagate read errors without running analysis;
 /// this compatibility lookup is also used by polling callers and does not log.
 /// Stored classify scores are re-evaluated against the current verdict rule.
+/// A v14 hit remains incomplete until successful reanalysis.
 pub fn load(cache_dir: &Path, hash: &str) -> Option<TrackAnalysis> {
     match load_checked(cache_dir, hash) {
         Ok(CacheLookup::Hit(analysis)) => Some(analysis),
@@ -143,14 +154,13 @@ pub fn load(cache_dir: &Path, hash: &str) -> Option<TrackAnalysis> {
 
 fn load_for_analysis(cache_dir: &Path, hash: &str) -> Result<Option<TrackAnalysis>> {
     let path = cache_path(cache_dir, hash)?;
-    match read_entry(&path) {
-        Ok(CacheLookup::Hit(a)) => Ok(Some(a)),
-        Ok(_) => Ok(None),
-        Err(ReadError::Json(e)) => {
-            log::warn!("reanalyzing corrupt cache JSON '{}': {e}", path.display());
-            Ok(None)
-        }
-        Err(e) => Err(e.diagnostic(&path)),
+    match read_entry(&path).map_err(|e| e.diagnostic(&path))? {
+        CacheLookup::Hit(a) => Ok(Some(a)),
+        CacheLookup::Missing => Ok(None),
+        CacheLookup::VersionMismatch(version) => Err(Error::Cache(format!(
+            "cache '{}' has unsupported version {version}, expected {PREVIOUS_CACHE_VERSION} or {CACHE_VERSION}",
+            path.display()
+        ))),
     }
 }
 
@@ -161,10 +171,8 @@ const WRITE_LOCK: &str = ".write.lock";
 /// not, and there this mutex is the whole guarantee.
 static WRITE_TURN: Mutex<()> = Mutex::new(());
 
-/// Whether a target has file locks is a property of the build, not of one write.
 static UNLOCKED_NOTICE: Once = Once::new();
 
-/// `File::lock`, with a seam so tests can reproduce a target that has none.
 fn lock_file(file: &fs::File) -> std::io::Result<()> {
     #[cfg(test)]
     if let Some(kind) = LOCK_FAILURE.with(std::cell::Cell::get) {
@@ -175,7 +183,7 @@ fn lock_file(file: &fs::File) -> std::io::Result<()> {
 
 /// A separate, persistent inode/handle serializes cooperating threads/processes.
 /// Never remove/replace this file while this cache can be in use. JSON readers
-/// need no lock. All of this I/O belongs on control/loader threads, not render.
+/// need no lock.
 struct CacheWriter {
     // Declared first so the file lock is released before the next writer in
     // this process is admitted.
@@ -188,8 +196,6 @@ impl CacheWriter {
         fs::create_dir_all(cache_dir).map_err(|e| {
             Error::Cache(format!("cannot create cache dir '{}': {e}", cache_dir.display()))
         })?;
-        // Taken before the file lock: it has to cover the same read-modify-write,
-        // and it is the only ordering left where the file lock is unavailable.
         let turn = WRITE_TURN.lock().unwrap_or_else(|e| e.into_inner());
         let path = cache_dir.join(WRITE_LOCK);
         let file = fs::OpenOptions::new().create(true).truncate(false).read(true).write(true)
@@ -197,9 +203,8 @@ impl CacheWriter {
             .map_err(|e| Error::Cache(format!("cannot open cache lock '{}': {e}", path.display())))?;
         let held = match lock_file(&file) {
             Ok(()) => true,
-            // Android answers `Unsupported`. Refusing the write there left every
-            // track that still needed analysis unplayable, so keep writing with
-            // in-process serialization only; a second process would not be held off.
+            // Android answers `Unsupported`; keep writing with in-process
+            // serialization only, so a second process is not held off.
             Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
                 let (shown, reason) = (path.display().to_string(), e.to_string());
                 UNLOCKED_NOTICE.call_once(|| {
@@ -240,8 +245,6 @@ impl CacheWriter {
     }
 }
 
-/// Reconcile against the manual state observed *under the write lock*, including
-/// explicit clears and the exclusive outro modes. Auto completion state is fresh.
 fn reconcile_manual(latest: &TrackAnalysis, mut incoming: TrackAnalysis) -> TrackAnalysis {
     let needs_reanalysis = incoming.needs_reanalysis;
     incoming.intro_bars_manual = false;
@@ -255,16 +258,19 @@ fn reconcile_manual(latest: &TrackAnalysis, mut incoming: TrackAnalysis) -> Trac
     merged
 }
 
-fn commit_analysis(cache_dir: &Path, hash: &str, analysis: &TrackAnalysis, repair: bool) -> Result<TrackAnalysis> {
+fn commit_analysis(cache_dir: &Path, hash: &str, analysis: &TrackAnalysis) -> Result<TrackAnalysis> {
     let path = cache_path(cache_dir, hash)?;
+    if analysis.version != CACHE_VERSION {
+        return Err(Error::Cache(format!("cannot store analysis version {}, expected {CACHE_VERSION}", analysis.version)));
+    }
     let writer = CacheWriter::acquire(cache_dir)?;
-    let merged = match read_entry(&path) {
-        Ok(CacheLookup::Hit(latest)) => reconcile_manual(&latest, analysis.clone()),
-        Ok(CacheLookup::Missing | CacheLookup::VersionMismatch(_)) => analysis.clone(),
-        // Reanalysis has already diagnosed the damaged cache. Only that path may
-        // repair it; an arbitrary store must not silently destroy unreadable data.
-        Err(ReadError::Json(_)) if repair => analysis.clone(),
-        Err(e) => return Err(e.diagnostic(&path)),
+    let merged = match read_entry(&path).map_err(|e| e.diagnostic(&path))? {
+        CacheLookup::Hit(latest) => reconcile_manual(&latest, analysis.clone()),
+        CacheLookup::Missing => analysis.clone(),
+        CacheLookup::VersionMismatch(version) => return Err(Error::Cache(format!(
+            "cache '{}' has unsupported version {version}, expected {PREVIOUS_CACHE_VERSION} or {CACHE_VERSION}",
+            path.display()
+        ))),
     };
     writer.write(&path, &merged)?;
     Ok(merged)
@@ -272,11 +278,12 @@ fn commit_analysis(cache_dir: &Path, hash: &str, analysis: &TrackAnalysis, repai
 
 /// Store analysis as complete pretty JSON, preserving the latest existing manual
 /// state even if `analysis` is an older snapshot. Use the edit APIs for changing
-/// manual state. On a miss this initializes from the supplied trusted snapshot.
+/// manual state. Input must use the current version. On a miss this initializes
+/// from the supplied trusted snapshot; incomplete snapshots remain incomplete.
 /// Creates `cache_dir` if needed; never removes the previous file before replace.
 /// See `docs/local-data.md` for the trusted-directory and durability boundaries.
 pub fn store(cache_dir: &Path, hash: &str, analysis: &TrackAnalysis) -> Result<()> {
-    commit_analysis(cache_dir, hash, analysis, false).map(|_| ())
+    commit_analysis(cache_dir, hash, analysis).map(|_| ())
 }
 
 /// Counts from [`purge_auto`].
@@ -350,7 +357,6 @@ pub fn purge_auto(cache_dir: &Path) -> Result<PurgeStats> {
     Ok(stats)
 }
 
-/// Keep only manually protected bar counts; mark for reanalysis.
 fn strip_auto_fields(a: &mut TrackAnalysis) {
     let intro_bars = if a.intro_bars_manual { a.intro_bars } else { 0 };
     let outro_bars = if a.outro_bars_manual { a.outro_bars } else { 0 };
@@ -359,7 +365,7 @@ fn strip_auto_fields(a: &mut TrackAnalysis) {
     let structure_m = a.outro_structure_bars_manual;
     let outro_structure_bars = if structure_m { a.outro_structure_bars } else { 0 };
     *a = TrackAnalysis {
-        version: CACHE_VERSION,
+        version: a.version,
         file_name: a.file_name.clone(),
         sample_rate: a.sample_rate,
         total_frames: a.total_frames,
@@ -368,12 +374,8 @@ fn strip_auto_fields(a: &mut TrackAnalysis) {
         first_downbeat: 0,
         outro_start: 0,
         intro_bars,
-        // Auto: recomputed from the fresh boundary next load.
         track_bars: 0,
         outro_bars,
-        // Stripped alongside the other auto fields unless hand-set;
-        // needs_reanalysis pulls in a fresh value (or a fresh
-        // FALLBACK_BARS-based one) next load.
         outro_structure_bars,
         bars_estimated_low_confidence: true,
         intro_bars_low_confidence: !intro_m,
@@ -382,7 +384,6 @@ fn strip_auto_fields(a: &mut TrackAnalysis) {
         outro_bars_manual: outro_m,
         outro_structure_bars_manual: structure_m,
         needs_reanalysis: true,
-        // Placeholder until reanalysis; overwritten by `analyze`.
         is_funkot: true,
         classify_scores: None,
         rms_dbfs: TARGET_RMS_DBFS,
@@ -390,27 +391,19 @@ fn strip_auto_fields(a: &mut TrackAnalysis) {
     };
 }
 
-/// Length of one bar in frames at the outro tempo.
 fn outro_bar_len(a: &TrackAnalysis) -> u64 {
     (60.0 / a.outro_bpm * f64::from(a.sample_rate) * f64::from(BEATS_PER_BAR))
         .round()
         .max(1.0) as u64
 }
 
-/// Recompute `outro_start` from `outro_bars`, `outro_bpm`, `sample_rate` and `total_frames`.
 fn recompute_outro_start(a: &mut TrackAnalysis) {
     let bar_len = outro_bar_len(a);
     a.outro_start = a
         .total_frames
-        .saturating_sub(u64::from(a.outro_bars) * bar_len);
+        .saturating_sub(u64::from(a.outro_bars).saturating_mul(bar_len));
 }
 
-/// `track_bars`, or a stand-in for entries written before it was stored.
-///
-/// The fallback measures to the end of the *file* rather than the end of the
-/// music, so it runs long on tracks with a silent tail. It only feeds the
-/// "is the track long enough to hold the lead-in" bound, where being generous
-/// just means the plain boundary-plus-lead-in rule applies.
 fn track_bars_or_estimate(a: &TrackAnalysis) -> u32 {
     if a.track_bars > 0 {
         return a.track_bars;
@@ -418,8 +411,22 @@ fn track_bars_or_estimate(a: &TrackAnalysis) -> u32 {
     (a.total_frames.saturating_sub(a.first_downbeat) / outro_bar_len(a)) as u32
 }
 
-/// Re-derive the mix trigger (and `outro_start`) from the structural boundary,
-/// by the same rule `analysis::analyze` applies.
+fn automatic_both_low_geometry_is_impossible(a: &TrackAnalysis) -> bool {
+    if a.intro_bars_manual || a.outro_bars_manual || a.outro_structure_bars_manual
+        || !a.intro_bars_low_confidence || !a.outro_bars_low_confidence {
+        return false;
+    }
+    let track_bars = if a.track_bars > 0 {
+        Some(a.track_bars)
+    } else if a.sample_rate > 0 && a.outro_bpm.is_finite() && a.outro_bpm > 0.0
+        && a.total_frames >= a.first_downbeat {
+        Some(track_bars_or_estimate(a))
+    } else {
+        None
+    };
+    track_bars.is_some_and(|bars| a.intro_bars.saturating_add(a.outro_bars) > bars)
+}
+
 fn derive_outro_from_structure(a: &mut TrackAnalysis) {
     a.outro_bars = crate::analysis::outro_trigger_bars(
         a.outro_structure_bars,
@@ -429,19 +436,6 @@ fn derive_outro_from_structure(a: &mut TrackAnalysis) {
     recompute_outro_start(a);
 }
 
-/// Keep `outro_structure_bars <= outro_bars` after a hand-edited trigger.
-///
-/// `analysis::analyze` holds that invariant by construction — the trigger is
-/// the boundary plus a lead-in, so it can never sit closer to the file end.
-/// A manual `outro_bars` skips that rule entirely, and shortening the outro
-/// past the detected boundary would leave the boundary claiming the outro
-/// starts *earlier* than the mix trigger the same entry advertises. That is
-/// the field `labels`/`eval_sections` compare against hand-labeled ground
-/// truth, so the tracks a user cared enough about to correct by hand would be
-/// exactly the ones scored against a broken value.
-///
-/// Only ever lowers: a manual trigger placed further back adds room, and the
-/// detected boundary is still the best estimate of where the outro begins.
 fn clamp_structure_to_outro(a: &mut TrackAnalysis) {
     a.outro_structure_bars = a.outro_structure_bars.min(a.outro_bars);
 }
@@ -462,8 +456,6 @@ pub fn apply_manual_overrides(manual: &TrackAnalysis, mut fresh: TrackAnalysis) 
         fresh.outro_structure_bars_manual = true;
         fresh.outro_bars_manual = false;
         fresh.outro_bars_low_confidence = false;
-        // Derived from the boundary the *user* set, but against this analysis'
-        // fresh intro and length — the same inputs `analyze` would have used.
         derive_outro_from_structure(&mut fresh);
     } else if manual.outro_bars_manual {
         fresh.outro_bars = manual.outro_bars;
@@ -546,8 +538,6 @@ pub fn set_manual_bars(
         analysis.outro_bars = n;
         analysis.outro_bars_manual = true;
         analysis.outro_bars_low_confidence = false;
-        // Pinning the trigger by hand takes the outro edge out of the
-        // boundary's control, so an earlier boundary edit no longer applies.
         analysis.outro_structure_bars_manual = false;
         recompute_outro_start(&mut analysis);
         clamp_structure_to_outro(&mut analysis);
@@ -610,13 +600,11 @@ pub fn get_or_analyze(
         .and_then(|s| s.to_str())
         .unwrap_or("unknown");
     let analysis = crate::analysis::analyze(buffer, file_name)?;
-    // Analysis is expensive and stays outside the write lock. Re-read manual
-    // state at commit time rather than resurrecting our initial snapshot.
     #[cfg(test)]
     BEFORE_ANALYSIS_COMMIT.with(|hook| {
         if let Some(before_commit) = hook.borrow_mut().take() { before_commit(); }
     });
-    commit_analysis(cache_dir, &hash, &analysis, true)
+    commit_analysis(cache_dir, &hash, &analysis)
 }
 
 /// Hash the file, try load, else analyze `buffer` and store.
@@ -668,7 +656,6 @@ pub fn provisional(buffer: &AudioBuffer, file_name: &str) -> TrackAnalysis {
         .round()
         .max(1.0) as u64;
     let total_bars = (buffer.frames / bar_len) as u32;
-    // Don't claim a 64-bar outro on a shorter file (would put outro_start at 0).
     let section_bars = FALLBACK_BARS.min(total_bars / 3).max(1);
     let outro_start = buffer
         .frames
@@ -685,8 +672,6 @@ pub fn provisional(buffer: &AudioBuffer, file_name: &str) -> TrackAnalysis {
         intro_bars: section_bars,
         track_bars: total_bars,
         outro_bars: section_bars,
-        // Naive placeholder, no structural detection ran; mirrors outro_bars
-        // like every other field here (all low-confidence by construction).
         outro_structure_bars: section_bars,
         bars_estimated_low_confidence: true,
         intro_bars_low_confidence: true,
@@ -694,7 +679,7 @@ pub fn provisional(buffer: &AudioBuffer, file_name: &str) -> TrackAnalysis {
         intro_bars_manual: false,
         outro_bars_manual: false,
         outro_structure_bars_manual: false,
-        needs_reanalysis: false,
+        needs_reanalysis: true,
         is_funkot: true,
         classify_scores: None,
         rms_dbfs: TARGET_RMS_DBFS,
@@ -759,7 +744,6 @@ mod tests {
         }
     }
 
-    /// Process-unique scratch dir under the system temp dir, cleaned up on drop.
     struct TempDir(std::path::PathBuf);
 
     impl TempDir {
@@ -787,6 +771,174 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn v14_reanalysis_preserves_each_manual_mode_and_explicit_clears() {
+        let dir = TempDir::new("v14-modes");
+        let source = dir.path().join("source.wav");
+        fs::write(&source, b"same source hash through migration").unwrap();
+        let hash = content_hash(&source).unwrap();
+        let path = cache_path(dir.path(), &hash).unwrap();
+        let buffer = crate::testutil::synth_track(180.0, 16, 96, 16, 44_100);
+        for intro_manual in [false, true] {
+            for outro_mode in 0..3 {
+                let mut old = sample_analysis();
+                old.version = 14;
+                old.intro_bars = 8;
+                old.outro_bars = 8;
+                old.outro_structure_bars = 8;
+                old.intro_bars_manual = intro_manual;
+                old.outro_bars_manual = outro_mode == 1;
+                old.outro_structure_bars_manual = outro_mode == 2;
+                let original = serde_json::to_vec(&old).unwrap();
+                fs::write(&path, &original).unwrap();
+                let CacheLookup::Hit(stale) = load_checked(dir.path(), &hash).unwrap() else { panic!("v14 not read"); };
+                assert_eq!(stale.version, 14);
+                assert!(stale.needs_reanalysis);
+                assert_eq!(fs::read(&path).unwrap(), original);
+                assert!(store(dir.path(), &hash, &stale).is_err());
+                assert_eq!(fs::read(&path).unwrap(), original);
+                let result = get_or_analyze(&source, dir.path(), &buffer).unwrap();
+                assert_eq!(result.intro_bars, if intro_manual { 8 } else { 16 });
+                assert_eq!(result.intro_bars_manual, intro_manual);
+                assert_eq!(result.outro_bars_manual, outro_mode == 1);
+                assert_eq!(result.outro_structure_bars_manual, outro_mode == 2);
+                match outro_mode {
+                    0 => {
+                        assert_eq!(result.outro_structure_bars, 16);
+                        assert_eq!(result.outro_bars, 32);
+                    }
+                    1 => {
+                        assert_eq!(result.outro_bars, 8);
+                        assert_eq!(result.outro_structure_bars, 8);
+                    }
+                    _ => {
+                        assert_eq!(result.outro_structure_bars, 8);
+                        assert_eq!(result.outro_bars, 24);
+                    }
+                }
+                assert_eq!(result.version, CACHE_VERSION);
+                assert!(!result.needs_reanalysis);
+                let persisted: TrackAnalysis = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                let (restarted, analyzed) = fill_missing(&source, dir.path(), &buffer).unwrap();
+                assert!(!analyzed);
+                assert_eq!(restarted, persisted);
+                store(dir.path(), &hash, &result).unwrap();
+                assert_eq!(load(dir.path(), &hash).unwrap(), persisted);
+            }
+        }
+    }
+
+    #[test]
+    fn v14_latest_clear_or_outro_mode_wins_during_reanalysis() {
+        let dir = TempDir::new("v14-concurrent-edit");
+        let source = dir.path().join("source.wav");
+        fs::write(&source, b"isolated edit during reanalysis").unwrap();
+        let hash = content_hash(&source).unwrap();
+        let path = cache_path(dir.path(), &hash).unwrap();
+        let buffer = crate::testutil::synth_track(180.0, 16, 96, 16, 44_100);
+        for edit in 0..3 {
+            let mut old = sample_analysis();
+            old.version = 14;
+            old.intro_bars_manual = true;
+            old.outro_bars_manual = edit == 1;
+            old.outro_structure_bars_manual = edit != 1;
+            fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+            let cache = dir.path().to_path_buf();
+            let key = hash.clone();
+            BEFORE_ANALYSIS_COMMIT.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+                match edit {
+                    0 => { edit_bars(&cache, &key, Some(16), Some(16), false).unwrap(); }
+                    1 => { set_manual_structure_bars(&cache, &key, 8).unwrap(); }
+                    _ => { set_manual_bars(&cache, &key, None, Some(8)).unwrap(); }
+                }
+            })));
+            let result = get_or_analyze(&source, dir.path(), &buffer).unwrap();
+            assert_eq!(result.intro_bars_manual, edit != 0);
+            assert_eq!(result.outro_bars_manual, edit == 2);
+            assert_eq!(result.outro_structure_bars_manual, edit == 1);
+            assert_eq!(result.intro_bars, if edit == 0 { 16 } else { 8 });
+            assert_eq!(result.outro_bars, [32, 24, 8][edit]);
+            assert_eq!(result.version, CACHE_VERSION);
+            assert!(!result.needs_reanalysis);
+        }
+    }
+
+    #[test]
+    fn reanalysis_preserves_unknown_corrupt_and_conflicting_entries() {
+        let dir = TempDir::new("migration-protected");
+        let source = dir.path().join("source.wav");
+        fs::write(&source, b"isolated rejected cache").unwrap();
+        let hash = content_hash(&source).unwrap();
+        let path = cache_path(dir.path(), &hash).unwrap();
+        let buffer = crate::testutil::synth_track(180.0, 16, 96, 16, 44_100);
+        let mut originals = vec![b"{broken".to_vec(), br#"{"version":14}"#.to_vec()];
+        for version in [13, 16] {
+            let mut old = sample_analysis();
+            old.version = version;
+            originals.push(serde_json::to_vec(&old).unwrap());
+        }
+        let mut conflicting = sample_analysis();
+        conflicting.version = 14;
+        conflicting.outro_bars_manual = true;
+        conflicting.outro_structure_bars_manual = true;
+        originals.push(serde_json::to_vec(&conflicting).unwrap());
+        for original in originals {
+            fs::write(&path, &original).unwrap();
+            assert!(get_or_analyze(&source, dir.path(), &buffer).is_err());
+            assert_eq!(fs::read(&path).unwrap(), original);
+            assert!(store(dir.path(), &hash, &sample_analysis()).is_err());
+            assert_eq!(fs::read(&path).unwrap(), original);
+        }
+        let mut previous = sample_analysis();
+        previous.version = 14;
+        previous.intro_bars_manual = true;
+        let original = serde_json::to_vec(&previous).unwrap();
+        for stage in [WriteStage::DuringWrite, WriteStage::BeforeReplace] {
+            fs::write(&path, &original).unwrap();
+            WRITE_FAILURE.with(|f| f.set(Some(stage)));
+            let result = get_or_analyze(&source, dir.path(), &buffer);
+            WRITE_FAILURE.with(|f| f.set(None));
+            assert!(result.is_err());
+            assert_eq!(fs::read(&path).unwrap(), original);
+        }
+        fs::write(&path, &original).unwrap();
+        let mut unknown = sample_analysis();
+        unknown.version = 16;
+        let newer = serde_json::to_vec(&unknown).unwrap();
+        let newer_copy = newer.clone();
+        let target = path.clone();
+        BEFORE_ANALYSIS_COMMIT.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+            fs::write(&target, newer_copy).unwrap();
+        })));
+        assert!(get_or_analyze(&source, dir.path(), &buffer).is_err());
+        assert_eq!(fs::read(&path).unwrap(), newer);
+    }
+
+    #[test]
+    fn v14_purge_and_failed_analysis_keep_manual_state_pending() {
+        let dir = TempDir::new("v14-purge");
+        let source = dir.path().join("source.wav");
+        fs::write(&source, b"isolated purge source").unwrap();
+        let hash = content_hash(&source).unwrap();
+        let path = cache_path(dir.path(), &hash).unwrap();
+        let mut old = sample_analysis();
+        old.version = 14;
+        old.intro_bars_manual = true;
+        old.outro_structure_bars_manual = true;
+        let original = serde_json::to_vec(&old).unwrap();
+        fs::write(&path, &original).unwrap();
+        let empty = AudioBuffer { sample_rate: 44_100, frames: 0, samples: vec![] };
+        assert!(get_or_analyze(&source, dir.path(), &empty).is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(purge_auto(dir.path()).unwrap().cleared, 1);
+        let pending = load(dir.path(), &hash).unwrap();
+        assert_eq!(pending.version, 14);
+        assert!(pending.needs_reanalysis);
+        assert!(pending.intro_bars_manual && pending.outro_structure_bars_manual);
+        assert_eq!((pending.intro_bars, pending.outro_structure_bars), (8, 16));
+        assert!(store(dir.path(), &hash, &pending).is_err());
     }
 
     #[test]
@@ -831,14 +983,11 @@ mod tests {
         assert!(result.intro_bars_manual);
     }
 
-    /// The dangerous direction: editing one side must not mark the *other* side
-    /// manual. A wrongly-set flag pins an auto-detected value forever and is
-    /// indistinguishable from real hand-editing afterwards.
     #[test]
     fn set_manual_bars_does_not_mark_the_other_side_manual() {
         let dir = TempDir::new("intro-auto");
         let hash = TEST_HASH;
-        let analysis = sample_analysis(); // both *_manual are false
+        let analysis = sample_analysis();
         store(dir.path(), hash, &analysis).unwrap();
 
         let result = set_manual_bars(dir.path(), hash, None, Some(20)).unwrap();
@@ -852,10 +1001,6 @@ mod tests {
         assert!(result.intro_bars_manual);
     }
 
-    /// A hand-edited trigger is the one path that can put the structural
-    /// boundary behind `outro_bars`, breaking the invariant `analyze` holds by
-    /// construction — and it breaks it on exactly the hand-corrected tracks
-    /// `eval_sections` cares most about.
     #[test]
     fn set_manual_bars_outro_clamps_the_structural_boundary() {
         let dir = TempDir::new("outro-clamp");
@@ -890,8 +1035,6 @@ mod tests {
         );
     }
 
-    /// Reanalysis re-applies the stored manual trigger onto a *fresh* boundary,
-    /// so the same clamp has to run there too.
     #[test]
     fn apply_manual_overrides_clamps_the_structural_boundary() {
         let mut manual = sample_analysis();
@@ -933,9 +1076,6 @@ mod tests {
         assert_eq!(load(dir.path(), hash).unwrap(), result);
     }
 
-    /// The two manual outro edits describe the same edge, so the later one has
-    /// to win outright — leaving both flags set would make the next reanalysis
-    /// pick between them.
     #[test]
     fn manual_outro_edits_replace_each_other() {
         let dir = TempDir::new("structure-excl");
@@ -956,8 +1096,6 @@ mod tests {
         assert_eq!(result.outro_structure_bars, 24, "clamped to the trigger");
     }
 
-    /// Reanalysis has to re-derive the trigger rather than restore the stored
-    /// one: the fresh analysis may have found a different intro or length.
     #[test]
     fn apply_manual_overrides_rederives_from_a_hand_set_boundary() {
         let mut manual = sample_analysis();
@@ -976,8 +1114,6 @@ mod tests {
         assert!(!result.needs_reanalysis);
     }
 
-    /// Entries written before `track_bars` existed still have to derive a
-    /// trigger; the file-length estimate stands in for the stored value.
     #[test]
     fn set_manual_structure_bars_without_stored_track_bars() {
         let dir = TempDir::new("structure-old");
@@ -990,8 +1126,6 @@ mod tests {
         assert_eq!(result.outro_bars, 48);
     }
 
-    /// `purge_auto` protects hand-edited bars. A hand-set boundary is one, and
-    /// deleting the entry would throw the edit away silently.
     #[test]
     fn purge_auto_keeps_a_hand_set_boundary() {
         let dir = TempDir::new("structure-purge");
@@ -1019,8 +1153,6 @@ mod tests {
         }
     }
 
-    /// Scores below the live cut must flip `is_funkot` on load even when the
-    /// JSON still says true (threshold retune without CACHE_VERSION bump).
     #[test]
     fn load_reapplies_verdict_from_classify_scores() {
         let dir = TempDir::new("verdict-reload");
@@ -1072,7 +1204,7 @@ mod tests {
         let path = cache_path(dir.path(), TEST_HASH).unwrap();
         assert!(matches!(load_checked(dir.path(), TEST_HASH).unwrap(), CacheLookup::Missing));
         let mut old = sample_analysis();
-        old.version = CACHE_VERSION - 1;
+        old.version = PREVIOUS_CACHE_VERSION - 1;
         fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
         assert!(matches!(load_checked(dir.path(), TEST_HASH).unwrap(), CacheLookup::VersionMismatch(13)));
         assert!(set_manual_bars(dir.path(), TEST_HASH, Some(1), None).unwrap_err().to_string().contains("version 13"));
@@ -1084,6 +1216,72 @@ mod tests {
         fs::create_dir(&path).unwrap();
         assert!(load_checked(dir.path(), TEST_HASH).unwrap_err().to_string().contains("cannot read cache"));
         assert!(store(dir.path(), TEST_HASH, &sample_analysis()).is_err());
+    }
+
+    #[test]
+    fn v14_impossible_auto_both_low_cache_reanalyzes_and_persists_repaired_geometry() {
+        let dir = TempDir::new("v14-short-geometry");
+        let buffer = crate::testutil::synth_track_with_options(crate::testutil::SynthOptions {
+            bpm: 180.0, intro_bars: 16, main_bars: 58, outro_bars: 16,
+            sample_rate: 44_100, intro_outro_midhigh: true,
+            ..crate::testutil::SynthOptions::default()
+        });
+        for (label, stored_track_bars, stored_outro) in [("pixel", 90, 64), ("unknown-duration", 0, 80)] {
+            let source = dir.path().join(format!("{label}.wav"));
+            fs::write(&source, format!("synthetic source identity {label}")).unwrap();
+            let hash = content_hash(&source).unwrap();
+            let mut stale = sample_analysis();
+            stale.outro_bpm = 180.0;
+            stale.total_frames = 90 * outro_bar_len(&stale);
+            stale.track_bars = stored_track_bars;
+            stale.intro_bars = 64;
+            stale.outro_structure_bars = 64;
+            stale.outro_bars = stored_outro;
+            store(dir.path(), &hash, &stale).unwrap();
+            assert!(load(dir.path(), &hash).unwrap().needs_reanalysis, "{label}");
+
+            let repaired = get_or_analyze(&source, dir.path(), &buffer).unwrap();
+            assert_eq!((repaired.intro_bars, repaired.outro_structure_bars, repaired.outro_bars), (32, 32, 48), "{label}");
+            assert!(!repaired.needs_reanalysis);
+            assert!(repaired.intro_bars + repaired.outro_bars <= repaired.track_bars);
+            assert_eq!(load(dir.path(), &hash).unwrap(), repaired);
+        }
+    }
+
+    #[test]
+    fn cached_derived_trigger_clips_without_changing_manual_fields_or_disk() {
+        let dir = TempDir::new("v14-protected-geometry");
+        for (number, label) in ["intro_manual", "outro_manual", "structure_manual",
+            "intro_confident", "outro_confident"].into_iter().enumerate() {
+            let mut protected = sample_analysis();
+            protected.track_bars = 90;
+            protected.intro_bars = 64;
+            protected.outro_structure_bars = 64;
+            protected.outro_bars = 80;
+            match label {
+                "intro_manual" => protected.intro_bars_manual = true,
+                "outro_manual" => protected.outro_bars_manual = true,
+                "structure_manual" => protected.outro_structure_bars_manual = true,
+                "intro_confident" => protected.intro_bars_low_confidence = false,
+                "outro_confident" => protected.outro_bars_low_confidence = false,
+                _ => unreachable!(),
+            }
+            protected.bars_estimated_low_confidence =
+                protected.intro_bars_low_confidence || protected.outro_bars_low_confidence;
+            let hash = format!("{number:064x}");
+            let path = cache_path(dir.path(), &hash).unwrap();
+            let bytes = serde_json::to_vec_pretty(&protected).unwrap();
+            fs::write(&path, &bytes).unwrap();
+            let loaded = load_checked(dir.path(), &hash).unwrap();
+            let CacheLookup::Hit(loaded) = loaded else { panic!("{label} entry was not a hit"); };
+            if !protected.outro_bars_manual {
+                protected.outro_bars = 26;
+                recompute_outro_start(&mut protected);
+            }
+            assert_eq!(loaded, protected, "{label} semantics");
+            assert!(!loaded.needs_reanalysis, "{label} entry must remain complete");
+            assert_eq!(fs::read(path).unwrap(), bytes, "{label} bytes");
+        }
     }
 
     #[cfg(unix)]
@@ -1109,8 +1307,6 @@ mod tests {
         let inaccessible = cache_path(dir.path(), &hash).unwrap();
         fs::write(&inaccessible, serde_json::to_vec(&sample_analysis()).unwrap()).unwrap();
         fs::set_permissions(&inaccessible, fs::Permissions::from_mode(0)).unwrap();
-        // Empty audio would fail analysis with a different error. The I/O error
-        // must win before the analyzer sees it.
         let empty = crate::decode::AudioBuffer { samples: vec![], sample_rate: 44_100, frames: 0 };
         let error = get_or_analyze(&source, dir.path(), &empty).unwrap_err();
         assert!(error.to_string().contains("cannot read cache"), "{error}");
@@ -1137,7 +1333,6 @@ mod tests {
             assert_eq!(fs::read_to_string(&other).unwrap(), "owned by another writer");
             assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3, "only entry, lock, other temp");
         }
-        // Exercise a real persist error too, without removing an existing target.
         let writer = CacheWriter::acquire(dir.path()).unwrap();
         let destination = dir.path().join("blocked.json");
         fs::create_dir(&destination).unwrap();
@@ -1157,8 +1352,6 @@ mod tests {
 
     #[test]
     fn writes_and_keeps_manual_edits_where_the_target_has_no_file_lock() {
-        // Android: `File::lock` answers `Unsupported`, and refusing the write
-        // there left every not-yet-analyzed track unplayable.
         let dir = TempDir::new("unsupported-lock");
         let stale = sample_analysis();
         with_lock_failure(std::io::ErrorKind::Unsupported, || {
@@ -1307,7 +1500,6 @@ mod tests {
         let dir = TempDir::new("processes");
         store(dir.path(), TEST_HASH, &sample_analysis()).unwrap();
         let lock = CacheWriter::acquire(dir.path()).unwrap();
-        // Separate handles must conflict even within this process.
         let second = fs::OpenOptions::new().read(true).write(true).open(dir.path().join(WRITE_LOCK)).unwrap();
         assert!(matches!(second.try_lock(), Err(fs::TryLockError::WouldBlock)));
         let mut children = Vec::new();

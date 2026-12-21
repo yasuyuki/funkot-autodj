@@ -1,18 +1,15 @@
-//! Integration tests for the pull-based mixing engine.
 
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use funkot_core::engine::{
     align_next_entry_with_phase_hypotheses, plan_transition, prepare_tracks_parallel, Engine,
-    EngineEvent,
+    EngineEvent, NavAction, NavigationTrace, PreparedTrack,
 };
 use funkot_core::testutil::{synth_track, write_wav};
 use funkot_core::{EngineOptions, PitchMode, BEATS_PER_BAR};
 
-/// Serialize this binary: `DECODE_FILE_CALLS` is process-global and races under
-/// parallel engine tests (CI saw 4–5 vs ≤3 on the permit-spin regression).
 fn engine_test_lock() -> MutexGuard<'static, ()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
@@ -48,8 +45,6 @@ fn render_all(engine: &mut Engine, chunk_frames: usize) -> Vec<f32> {
         let chunk = &buf[..n * 2];
         let silent = chunk.iter().all(|s| s.abs() < 1e-8);
         if !started {
-            // Loader prepares offline; render returns silence immediately. Do not
-            // accumulate those pre-roll zeros (they can fill gigabytes instantly).
             if silent {
                 spins += 1;
                 if spins > 10_000_000 {
@@ -59,14 +54,76 @@ fn render_all(engine: &mut Engine, chunk_frames: usize) -> Vec<f32> {
             }
             started = true;
         }
-        // Do not skip "silent" chunks after start: kick-only material can have
-        // whole pulldown blocks between hits that are near zero.
         out.extend_from_slice(chunk);
         if out.len() > 50_000_000 {
             panic!("render produced unexpectedly huge output");
         }
     }
     out
+}
+
+fn trace_prepared_tracks() -> Vec<PreparedTrack> {
+    let frames = 24_000u64;
+    (0..2usize)
+        .map(|index| {
+            let mut samples = Vec::with_capacity(frames as usize * 2);
+            for frame in 0..frames {
+                let sample = ((frame + index as u64 * 17) % 97) as f32 / 97.0 - 0.5;
+                samples.extend([sample, -sample]);
+            }
+            PreparedTrack {
+                path: PathBuf::from(format!("trace-{index}.wav")),
+                playlist_index: index,
+                samples: Arc::new(funkot_core::pcm::Pcm::from(samples)),
+                frames,
+                first_downbeat_out: 7,
+                outro_start_out: 20_000,
+                outro_end_anchored_out: 20_000,
+                intro_bars: 8,
+                outro_bars: 8,
+                gain_linear: 1.0,
+                preview: false,
+                head_only: false,
+            }
+        })
+        .collect()
+}
+
+fn trace_case(chunk: usize, trace_capacity: Option<usize>) -> (Vec<f32>, Vec<NavigationTrace>, usize) {
+    let dir = temp_dir("navigation_trace");
+    let mut options = engine_opts(dir.join("cache"));
+    options.output_sample_rate = 1_000;
+    options.fade_bars = 1;
+    let mut engine = Engine::from_prepared(options, trace_prepared_tracks()).expect("engine");
+    let trace_rx = trace_capacity.map(|capacity| engine.enable_navigation_trace(capacity));
+    let request_at = 37u64;
+    let end_at = 8_000u64;
+    let mut output = Vec::new();
+    let mut requested = false;
+    while engine.render_frame() < end_at {
+        if !requested && engine.render_frame() == request_at {
+            engine.request_nav(NavAction::TransitionToNext);
+            requested = true;
+        }
+        let until_request = if requested { u64::MAX } else { request_at - engine.render_frame() };
+        let wanted = (chunk as u64)
+            .min(end_at - engine.render_frame())
+            .min(until_request) as usize;
+        assert!(wanted > 0, "render request must make progress");
+        let mut buffer = vec![0.0; wanted * 2];
+        let written = engine.render(&mut buffer);
+        assert_eq!(written, wanted, "prepared trace source must remain playable");
+        output.extend_from_slice(&buffer);
+    }
+    assert!(requested, "must request at an exact output frame");
+    let trace = trace_rx
+        .as_ref()
+        .map(|rx| rx.try_iter().collect())
+        .unwrap_or_default();
+    let dropped = engine.navigation_trace_dropped();
+    drop(engine);
+    let _ = std::fs::remove_dir_all(dir);
+    (output, trace, dropped)
 }
 
 fn assert_finite_peak(samples: &[f32], peak_limit: f32) {
@@ -87,7 +144,6 @@ fn assert_beat_grid(mono: &[f32], sample_rate: u32, bpm: f64, label: &str) {
         mono.len()
     );
 
-    // Lock phase from the strongest peak in the first two beats.
     let search_to = (beat_i * 2).min(mono.len());
     let mut phase = 0usize;
     let mut best = 0.0f32;
@@ -185,13 +241,11 @@ fn two_track_transition_tempo_and_envelope() {
         output_sample_rate: 44_100,
         cache_dir: cache,
         head_only_secs: None,
+        capture_first_live_provenance: true,
     };
-    let target_bpm = options.target_bpm(); // 198
+    let target_bpm = options.target_bpm();
     let bar_frames = options.bar_frames();
 
-    // Pre-prepare both tracks so this asserts mix math, not loader timing.
-    // Engine::new + sleep was flaky under CI load (next track late → wrong duration).
-    // jobs=1: avoid any cross-platform scheduling noise while preparing.
     let tracks =
         prepare_tracks_parallel(&options, &[path_a.clone(), path_b.clone()], 1).expect("prepare");
     assert_eq!(tracks.len(), 2);
@@ -230,6 +284,20 @@ fn two_track_transition_tempo_and_envelope() {
     assert!(!mixed.is_empty(), "expected non-silent output");
 
     let events = engine.poll_events();
+    assert!(
+        events.iter().any(|event| matches!(event,
+            EngineEvent::TransitionStarted { to, entry_frame_out, .. }
+            if to == &path_b && *entry_frame_out == entry
+        )),
+        "automatic transition must report its phase-corrected entry {entry}, got {events:?}"
+    );
+    assert!(
+        events.iter().any(|event| matches!(event,
+            EngineEvent::TrackStarted { path, entry_frame_out, .. }
+            if path == &path_b && *entry_frame_out == entry
+        )),
+        "automatic TrackStarted must report its phase-corrected entry {entry}, got {events:?}"
+    );
     let finished = events
         .iter()
         .filter(|e| matches!(e, EngineEvent::Finished))
@@ -237,7 +305,6 @@ fn two_track_transition_tempo_and_envelope() {
     assert_eq!(finished, 1, "Finished exactly once, got {events:?}");
 
     let actual_frames = (mixed.len() / 2) as i64;
-    // Micro phase refine can still move a few frames vs the pre-mix call.
     let tol = (beat_frames * 2.0).ceil() as i64;
     assert!(
         (actual_frames - expected_frames).abs() <= tol,
@@ -247,8 +314,6 @@ fn two_track_transition_tempo_and_envelope() {
          a_outro={a_outro} a_outro_end={a_outro_end}"
     );
 
-    // Beat-grid continuity: check clean solo regions around the transition
-    // (avoid the crossfade itself, where two kick trains create false intervals).
     let t_frame = frames_a_to_t as usize;
     let m_frame = (plan.m as f64 * bar_frames).round() as usize;
     let win = (8.0 * bar_frames).round() as usize;
@@ -265,12 +330,10 @@ fn two_track_transition_tempo_and_envelope() {
     let post_mono = mono_mix(&mixed[post_start * 2..post_end * 2]);
     assert_beat_grid(&post_mono, sr, target_bpm, "post-transition (B main)");
 
-    // Transition span should also lock to the same tempo (proves B was stretched).
     let xfade_end = (t_frame + m_frame).min(mixed.len() / 2);
     let xfade_mono = mono_mix(&mixed[t_frame * 2..xfade_end * 2]);
     assert_beat_grid(&xfade_mono, sr, target_bpm, "during transition");
 
-    // Loudness envelope: no dropout in [T, M].
     let full_mono = mono_mix(mixed);
     let bf = bar_frames.round() as usize;
     let rms = bar_rms(&full_mono, bf);
@@ -299,11 +362,9 @@ fn two_track_transition_tempo_and_envelope() {
         );
     }
 
-    // After main of B starts, output should carry mid/high energy (B main).
     let main_region =
         &full_mono[after_start * bf..(after_start * bf + 4 * bf).min(full_mono.len())];
     let mut hi = 0.0f32;
-    // crude high-pass energy
     for w in main_region.windows(2) {
         let d = w[1] - w[0];
         hi += d * d;
@@ -313,7 +374,6 @@ fn two_track_transition_tempo_and_envelope() {
         "expected mid/high content in B main, hi_energy={hi}"
     );
 
-    // no-loop: further render returns 0
     let mut buf = vec![0.0f32; 4096 * 2];
     assert_eq!(engine.render(&mut buf), 0);
     assert_eq!(engine.render(&mut buf), 0);
@@ -341,13 +401,12 @@ fn silence_until_ready() {
         output_sample_rate: 44_100,
         cache_dir: cache,
         head_only_secs: None,
+        capture_first_live_provenance: true,
     };
     let mut engine = Engine::new(options, vec![path]).expect("engine");
-    let mut buf = vec![1.0f32; 4096 * 2]; // non-zero to detect overwrite
+    let mut buf = vec![1.0f32; 4096 * 2];
     let n = engine.render(&mut buf);
     assert_eq!(n, 4096);
-    // Either still silent (not ready) or already playing — must not panic.
-    // If still preparing, buffer should be zeros.
     let all_zero = buf.iter().all(|&s| s == 0.0);
     let any_nonzero = buf.iter().any(|&s| s != 0.0);
     assert!(all_zero || any_nonzero);
@@ -365,7 +424,6 @@ fn finished_once_and_stays_zero() {
     let dir = temp_dir("finished");
     let cache = dir.join("cache");
     let path = dir.join("a.wav");
-    // Long enough for analysis (≥30s): 16+16+16 bars ≈ 64s at 180 BPM.
     let a = synth_track(180.0, 16, 16, 16, 44_100);
     write_wav(&path, &a).expect("write");
 
@@ -380,6 +438,7 @@ fn finished_once_and_stays_zero() {
         output_sample_rate: 44_100,
         cache_dir: cache,
         head_only_secs: None,
+        capture_first_live_provenance: true,
     };
     let mut engine = Engine::new(options, vec![path]).expect("engine");
     let _ = render_all(&mut engine, 4096);
@@ -392,7 +451,6 @@ fn finished_once_and_stays_zero() {
     let mut buf = vec![0.0f32; 512 * 2];
     assert_eq!(engine.render(&mut buf), 0);
     assert_eq!(engine.render(&mut buf), 0);
-    // poll again: no second Finished
     let more = engine.poll_events();
     assert!(
         more.iter()
@@ -425,10 +483,8 @@ fn pitch_mode_shift_duration() {
         output_sample_rate: sr,
         cache_dir: cache,
         head_only_secs: None,
+        capture_first_live_provenance: true,
     };
-    // Pre-prepare: Engine::new first-live preview/upgrade raced under CI load
-    // (duration ≈2× expected). Assert Shift math, not loader timing.
-    // speed = target/intro ≈ 1.10 when intro analyzes as 180.
     let tracks = prepare_tracks_parallel(&options, &[path], 1).expect("prepare");
     assert_eq!(tracks.len(), 1);
     let expected = (original_frames as f64 / 1.10).round() as i64;
@@ -444,7 +500,6 @@ fn pitch_mode_shift_duration() {
     assert_finite_peak(&mixed_raw, 4.0);
     let mixed = trim_leading_silence(&mixed_raw, 1e-5);
     let out_frames = mixed.len() / 2;
-    // Playback starts at first downbeat (~0); duration ≈ original/speed.
     let actual = out_frames as i64;
     let err = (actual - expected).abs() as f64 / expected as f64;
     assert!(
@@ -466,6 +521,7 @@ fn engine_opts(cache: PathBuf) -> EngineOptions {
         output_sample_rate: 44_100,
         cache_dir: cache,
         head_only_secs: None,
+        capture_first_live_provenance: true,
     }
 }
 
@@ -499,6 +555,7 @@ fn nav_jump_next_intro_and_restart() {
     let bar_frames = options.bar_frames();
     let tracks =
         prepare_tracks_parallel(&options, &[path_a.clone(), path_b.clone()], 1).expect("prepare");
+    let a_fd = tracks[0].first_downbeat_out;
     let b_fd = tracks[1].first_downbeat_out;
     let mut engine = Engine::from_prepared(options, tracks).expect("engine");
     render_until_playing(&mut engine, 2048);
@@ -508,31 +565,130 @@ fn nav_jump_next_intro_and_restart() {
     let _ = engine.render(&mut buf);
     let events = engine.poll_events();
     assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, EngineEvent::TrackStarted { path, .. } if path == &path_b)),
-        "expected TrackStarted for B, got {events:?}"
+        events.iter().any(|e| matches!(e,
+            EngineEvent::TrackStarted { path, entry_frame_out, .. }
+            if path == &path_a && *entry_frame_out == a_fd
+        )),
+        "first TrackStarted must report its output downbeat {a_fd}, got {events:?}"
+    );
+    assert!(
+        events.iter().any(|e| matches!(e,
+            EngineEvent::TrackStarted { path, entry_frame_out, .. }
+            if path == &path_b && *entry_frame_out == b_fd
+        )),
+        "expected TrackStarted for B at its output downbeat {b_fd}, got {events:?}"
     );
 
-    // Advance a bit into B, then restart current (left ×1).
     for _ in 0..100 {
         let _ = engine.render(&mut buf);
     }
     engine.request_nav(NavAction::RestartCurrent);
-    // Offline path may WaitBar then transition — pull enough for a few bars.
     for _ in 0..(bar_frames as usize * 20 / 2048 + 10) {
         let _ = engine.render(&mut buf);
     }
     let events = engine.poll_events();
     assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, EngineEvent::TransitionStarted { .. })),
-        "restart should start a transition, got {events:?}"
+        events.iter().any(|e| matches!(e,
+            EngineEvent::TransitionStarted { from, to, entry_frame_out }
+            if from == &path_b && to == &path_b && *entry_frame_out == b_fd
+        )),
+        "restart should carry its output downbeat {b_fd} on TransitionStarted, got {events:?}"
     );
-
-    let _ = b_fd;
+    assert!(
+        !events.iter().any(|e| matches!(e, EngineEvent::TrackStarted { .. })),
+        "same-track restart must not emit TrackStarted, got {events:?}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn navigation_trace_is_sample_exact_bounded_and_pcm_neutral() {
+    let _lock = engine_test_lock();
+    let (single_frame_pcm, single_frame_trace, single_frame_dropped) = trace_case(1, Some(16));
+    let (small_chunk_pcm, small_chunk_trace, small_chunk_dropped) = trace_case(192, Some(16));
+    let (large_chunk_pcm, large_chunk_trace, large_chunk_dropped) = trace_case(1024, Some(16));
+    let (disabled_pcm, disabled_trace, disabled_dropped) = trace_case(1024, None);
+
+    assert_eq!(single_frame_pcm, small_chunk_pcm);
+    assert_eq!(single_frame_pcm, large_chunk_pcm);
+    assert_eq!(single_frame_pcm, disabled_pcm, "trace must not alter PCM");
+    assert_eq!(single_frame_trace, small_chunk_trace);
+    assert_eq!(single_frame_trace, large_chunk_trace);
+    assert_eq!(single_frame_dropped, 0);
+    assert_eq!(small_chunk_dropped, 0);
+    assert_eq!(large_chunk_dropped, 0);
+    assert!(disabled_trace.is_empty());
+    assert_eq!(disabled_dropped, 0);
+
+    let accepted = single_frame_trace.iter().find_map(|event| match event {
+        NavigationTrace::Accepted {
+            generation,
+            action: NavAction::TransitionToNext,
+            render_frame,
+            active_playhead,
+            current_index,
+            source_generation,
+            target_index,
+            target_source_generation,
+            ..
+        } => Some((*generation, *render_frame, *active_playhead, *current_index,
+            *source_generation, *target_index, *target_source_generation)),
+        _ => None,
+    }).expect("accepted transition trace");
+    assert_eq!(accepted.1, 37);
+    assert!(accepted.2 > 0, "from_prepared's nonzero entry must be reported");
+    assert_eq!((accepted.3, accepted.4, accepted.5, accepted.6), (0, 0, 1, 0));
+
+    let plan = single_frame_trace.iter().find_map(|event| match event {
+        NavigationTrace::PlanApplied { generation, render_frame, plan, .. }
+            if *generation == accepted.0 => Some((*render_frame, *plan)),
+        _ => None,
+    }).expect("applied plan trace");
+    let started = single_frame_trace.iter().find_map(|event| match event {
+        NavigationTrace::TransitionStarted { generation, render_frame, .. }
+            if *generation == accepted.0 => Some(*render_frame),
+        _ => None,
+    }).expect("transition start trace");
+    let completed = single_frame_trace.iter().find_map(|event| match event {
+        NavigationTrace::FadeCompleted { generation, render_frame, .. }
+            if *generation == accepted.0 => Some(*render_frame),
+        _ => None,
+    }).expect("fade completion trace");
+    assert_eq!(plan.0, started, "plan application and actual transition share a boundary");
+    assert!(completed > started);
+    assert!(plan.1.fade_out_end > 0);
+
+    let overflow_dir = temp_dir("navigation_trace_overflow");
+    let mut options = engine_opts(overflow_dir.join("cache"));
+    options.output_sample_rate = 1_000;
+    let mut overflowing = Engine::from_prepared(options, trace_prepared_tracks()).expect("engine");
+    let rx = overflowing.enable_navigation_trace(0);
+    overflowing.request_nav(NavAction::JumpToNextIntro);
+    assert!(rx.try_iter().next().is_none());
+    assert_eq!(overflowing.navigation_trace_dropped(), 2, "accepted and jump records must expose overflow");
+    drop(overflowing);
+    let _ = std::fs::remove_dir_all(overflow_dir);
+
+    let replaced_dir = temp_dir("navigation_trace_replaced");
+    let mut replaced = Engine::from_prepared(engine_opts(replaced_dir.join("cache")), trace_prepared_tracks()).expect("engine");
+    let rx = replaced.enable_navigation_trace(16);
+    replaced.request_nav(NavAction::TransitionToNext);
+    replaced.request_nav(NavAction::JumpToNextIntro);
+    let records: Vec<_> = rx.try_iter().collect();
+    let first = records.iter().find_map(|event| match event {
+        NavigationTrace::Accepted { generation, action: NavAction::TransitionToNext, .. } => Some(*generation),
+        _ => None,
+    }).expect("first action was accepted before replacement");
+    assert!(records.iter().all(|event| !matches!(event,
+        NavigationTrace::PlanApplied { generation, .. }
+        | NavigationTrace::TransitionStarted { generation, .. }
+        | NavigationTrace::FadeCompleted { generation, .. } if *generation == first)),
+        "replaced request must not look like a successful transition");
+    assert!(records.iter().any(|event| matches!(event,
+        NavigationTrace::JumpApplied { action: NavAction::JumpToNextIntro, .. })),
+        "replacement jump must be explicit");
+    drop(replaced);
+    let _ = std::fs::remove_dir_all(replaced_dir);
 }
 
 #[test]
@@ -545,9 +701,8 @@ fn nav_prev_jump_after_natural_transition() {
     let path_a = dir.join("a.wav");
     let path_b = dir.join("b.wav");
     let sr = 44_100u32;
-    // Short main so natural transition arrives quickly.
-    write_wav(&path_a, &synth_track(180.0, 8, 8, 8, sr)).unwrap();
-    write_wav(&path_b, &synth_track(180.0, 8, 16, 8, sr)).unwrap();
+    write_wav(&path_a, &synth_track(180.0, 16, 8, 16, sr)).unwrap();
+    write_wav(&path_b, &synth_track(180.0, 16, 16, 16, sr)).unwrap();
 
     let options = engine_opts(cache);
     let tracks =
@@ -571,6 +726,10 @@ fn nav_prev_jump_after_natural_transition() {
         }
     }
     assert!(saw_b, "should reach track B via natural transition");
+    while engine.transition_frames_into().is_some() {
+        assert!(engine.render(&mut buf) > 0, "natural transition must finish before EOF");
+        engine.poll_events();
+    }
 
     engine.request_nav(NavAction::JumpToPrevIntro);
     let _ = engine.render(&mut buf);
@@ -612,6 +771,7 @@ fn nav_real_ivy_transition_clip_if_present() {
         output_sample_rate: 44_100,
         cache_dir: cache,
         head_only_secs: None,
+        capture_first_live_provenance: true,
     };
     let tracks = prepare_tracks_parallel(&options, &[path_a, path_b], 1).expect("prepare real");
     let bar = options.bar_frames();
@@ -619,7 +779,6 @@ fn nav_real_ivy_transition_clip_if_present() {
     let mut engine = Engine::from_prepared(options, tracks).expect("engine");
     render_until_playing(&mut engine, 4096);
 
-    // Advance ~30s into the first track so local BPM sees steady material.
     let skip = (30.0 * f64::from(sr)) as usize;
     let mut buf = vec![0.0f32; 4096 * 2];
     let mut advanced = 0usize;
@@ -631,7 +790,7 @@ fn nav_real_ivy_transition_clip_if_present() {
 
     engine.request_nav(NavAction::TransitionToNext);
     let mut out = Vec::new();
-    let capture = (bar * 24.0).round() as usize; // ~24 bars covers wait + fade
+    let capture = (bar * 24.0).round() as usize;
     let mut got = 0usize;
     let mut saw_trans = false;
     while got < capture {
@@ -674,7 +833,6 @@ fn nav_real_ivy_transition_clip_if_present() {
     }
     w.finalize().unwrap();
     eprintln!("wrote {}", clip.display());
-    // Keep clip under this checkout's testdata for listening if desired.
     let listen = funkot_core::testdata::local_dir().join("nav_ivy_transition_clip.wav");
     let _ = std::fs::copy(&clip, &listen);
     let _ = std::fs::remove_dir_all(&dir);
@@ -698,7 +856,6 @@ fn nav_replaces_pending_action() {
     let mut engine = Engine::from_prepared(options, tracks).expect("engine");
     render_until_playing(&mut engine, 2048);
 
-    // Queue a transition, then replace with an immediate jump.
     engine.request_nav(NavAction::TransitionToNext);
     engine.request_nav(NavAction::JumpToNextIntro);
     let mut buf = vec![0.0f32; 2048 * 2];
@@ -714,8 +871,6 @@ fn nav_replaces_pending_action() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Regression: seeding 3 loader permits before rewind history existed let the
-/// loader prepare-and-drop tracks in a loop (Symphonia probe WARN spam).
 #[test]
 fn loader_does_not_spin_decode_before_history() {
     let _lock = engine_test_lock();
@@ -724,8 +879,6 @@ fn loader_does_not_spin_decode_before_history() {
     let dir = temp_dir("permit_spin");
     let cache = dir.join("cache");
     let sr = 44_100u32;
-    // Long enough that we stay on track 1 while spinning render; short enough
-    // that a surplus prepare loop would decode many files quickly.
     let mut paths = Vec::new();
     for i in 0..6 {
         let p = dir.join(format!("t{i}.wav"));
@@ -739,7 +892,6 @@ fn loader_does_not_spin_decode_before_history() {
     let mut engine = Engine::new(options, paths).expect("engine");
     render_until_playing(&mut engine, 2048);
 
-    // ~2s of audio at 44.1k / 2048 — well before a 64-bar main outro.
     let mut buf = vec![0.0f32; 2048 * 2];
     for _ in 0..50 {
         let _ = engine.render(&mut buf);
@@ -748,8 +900,6 @@ fn loader_does_not_spin_decode_before_history() {
     }
 
     let calls = decode::decode_file_calls();
-    // first-live + one next prefetch (occasionally +1 if Upgrade path re-touches;
-    // never a continuous spin through the 6-track playlist).
     assert!(
         calls <= 3,
         "expected ≤3 decode_file calls before history exists, got {calls}"
@@ -759,9 +909,6 @@ fn loader_does_not_spin_decode_before_history() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Minimal host-owned queue [`TrackSource`]: a shared `VecDeque` a test can
-/// mutate between polls, unlike the fixed-`Vec` [`PlaylistSource`] wired into
-/// [`Engine::new`] (which offers no way to replace an already-queued track).
 struct QueueSource {
     queue: std::sync::Arc<Mutex<std::collections::VecDeque<PathBuf>>>,
     next_index: usize,
@@ -792,15 +939,10 @@ fn revoke_next_hands_back_the_prepared_track_and_the_loader_prepares_a_replaceme
     let path_first = dir.join("first.wav");
     let path_a = dir.join("a.wav");
     let path_b = dir.join("b.wav");
-    // Long main/outro so no natural transition races the revoke within the
-    // paced polling window below.
     write_wav(&path_first, &synth_track(180.0, 16, 64, 16, sr)).unwrap();
     write_wav(&path_a, &synth_track(180.0, 16, 64, 16, sr)).unwrap();
     write_wav(&path_b, &synth_track(180.0, 16, 64, 16, sr)).unwrap();
 
-    // Only `first` and `a` are queued up front: the loader consumes both to
-    // fill active + next_track and then blocks on the (exhausted) permit pool,
-    // so it never observes an empty queue as end-of-playlist.
     let queue = Arc::new(Mutex::new(VecDeque::from([
         path_first.clone(),
         path_a.clone(),
@@ -817,9 +959,6 @@ fn revoke_next_hands_back_the_prepared_track_and_the_loader_prepares_a_replaceme
     render_until_playing(&mut engine, 2048);
 
     let mut buf = vec![0.0f32; 2048 * 2];
-    // Paced like `loader_does_not_spin_decode_before_history`: render + sleep
-    // per poll (not a tight spin) so the unthrottled engine can't race past
-    // `first`'s 64-bar main/outro before the loader finishes preparing `a`.
     let mut got_a = false;
     for _ in 0..400 {
         let _ = engine.render(&mut buf);
@@ -879,11 +1018,8 @@ fn revoke_next_is_none_when_nothing_is_prepared() {
     let options = engine_opts(cache);
     let mut engine = Engine::new(options, vec![path]).expect("engine");
 
-    // Nothing has been drained from the loader yet: revoke must be a no-op.
     assert_eq!(engine.revoke_next(), None);
 
-    // Solo playlist never fills next_track (loader hits Exhausted right after
-    // the first track), so revoke stays None after playback starts too.
     render_until_playing(&mut engine, 2048);
     assert_eq!(engine.revoke_next(), None);
 
@@ -891,10 +1027,6 @@ fn revoke_next_is_none_when_nothing_is_prepared() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Regression: revoke_next() must release exactly the one permit `next_track`
-/// was holding — releasing zero starves the loader, releasing more than one
-/// reproduces the pre-existing permit-spin bug covered by
-/// `loader_does_not_spin_decode_before_history`.
 #[test]
 fn revoking_the_next_track_does_not_leak_a_permit() {
     let _lock = engine_test_lock();
@@ -918,8 +1050,6 @@ fn revoking_the_next_track_does_not_leak_a_permit() {
 
     let mut buf = vec![0.0f32; 2048 * 2];
     let mut revoked = false;
-    // Paced (render + sleep per poll, not a tight spin) so the unthrottled
-    // engine can't race past a 64-bar main/outro while waiting for the loader.
     for _ in 0..400 {
         let _ = engine.render(&mut buf);
         let _ = engine.poll_events();
@@ -933,8 +1063,6 @@ fn revoking_the_next_track_does_not_leak_a_permit() {
     }
     assert!(revoked, "timed out waiting for a next track to revoke");
 
-    // ~2s more, well before a 64-bar main outro would trigger a natural
-    // transition on its own.
     for _ in 0..50 {
         let _ = engine.render(&mut buf);
         let _ = engine.poll_events();
@@ -942,12 +1070,6 @@ fn revoking_the_next_track_does_not_leak_a_permit() {
     }
 
     let calls = decode::decode_file_calls();
-    // Baseline (no revoke) is <=3, see loader_does_not_spin_decode_before_history:
-    // first-live + one next prefetch, occasionally +1 for an Upgrade re-touch.
-    // One revoke frees exactly one permit, which the loader spends preparing
-    // exactly one replacement (+1). A leaked permit (releasing more than one)
-    // would let the loader keep spinning through the 6-track playlist instead
-    // of blocking again, which this bound catches; measured actual was <=4.
     assert!(
         calls <= 4,
         "expected ≤4 decode_file calls after one revoke, got {calls}"
@@ -957,13 +1079,6 @@ fn revoking_the_next_track_does_not_leak_a_permit() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// --- Labeling mode (head-only prepare) ------------------------------------
-
-/// Continuous (non-silent) sine tone. Used by the head-only loop/skip tests,
-/// which assert the render output never goes bit-exact silent for a long
-/// run — a burst/decay signal like [`synth_track`] would produce long
-/// natural silences between kicks that are indistinguishable from an engine
-/// stall, so these tests need a signal that is never quiet by construction.
 fn continuous_tone_track(
     sr: u32,
     secs: f64,
@@ -986,10 +1101,6 @@ fn continuous_tone_track(
     }
 }
 
-/// Seed the cache with a manual, complete analysis (`first_downbeat: 0`) so
-/// `prepare_track_head_only` / `prepare_track` skip real analysis. These
-/// head-only loop/skip tests exercise engine plumbing, not the analyzer, and
-/// [`continuous_tone_track`] has no real kick/downbeat structure to detect.
 fn seed_head_only_analysis(
     path: &std::path::Path,
     cache_dir: &std::path::Path,
@@ -1029,7 +1140,6 @@ fn seed_head_only_analysis(
     funkot_core::cache::store(cache_dir, &hash, &analysis).expect("store cache");
 }
 
-/// Longest run (in frames) where both channels stay under `eps`.
 fn max_silent_run(interleaved: &[f32], eps: f32) -> u32 {
     let mut run = 0u32;
     let mut max_run = 0u32;
@@ -1066,11 +1176,6 @@ fn head_only_window_starts_at_first_downbeat() {
     write_wav(&path, &buf).expect("write");
 
     let options = engine_opts(cache);
-    // Seed the cache with real analysis first: a cold cache would make
-    // `prepare_track_head_only`'s `get_cached_or_provisional` fall back to
-    // provisional markers (first_downbeat == 0 unconditionally), which would
-    // make this test pass trivially even if the head window ignored
-    // `first_downbeat` entirely.
     let full = funkot_core::engine::prepare_track(&options, &path, 0).expect("prepare full");
 
     let h = prepare_track_head_only(&options, &path, 0, 4.0).expect("prepare head");
@@ -1087,7 +1192,7 @@ fn head_only_window_starts_at_first_downbeat() {
     );
 
     let half_sec = (0.5 * f64::from(options.output_sample_rate)) as usize;
-    let head_peak = h.samples[..(half_sec * 2).min(h.samples.len())]
+    let head_peak = h.samples.to_vec()[..(half_sec * 2).min(h.samples.len())]
         .iter()
         .fold(0.0f32, |m, &s| m.max(s.abs()));
     assert!(
@@ -1095,7 +1200,7 @@ fn head_only_window_starts_at_first_downbeat() {
         "head window should be audible near its start, got {head_peak}"
     );
 
-    let full_peak = full.samples[..(half_sec * 2).min(full.samples.len())]
+    let full_peak = full.samples.to_vec()[..(half_sec * 2).min(full.samples.len())]
         .iter()
         .fold(0.0f32, |m, &s| m.max(s.abs()));
     assert!(
@@ -1115,10 +1220,6 @@ fn head_only_tail_is_faded() {
     let cache = dir.join("cache");
     let path = dir.join("a.wav");
     let sr = 44_100u32;
-    // Constantly loud tone with no natural silence anywhere, so a faded tail
-    // can only come from `fade_out_tail` itself, not from the source signal
-    // (unlike a fixture with a pre-silenced tail, which would pass this test
-    // even with the fade removed).
     let buf = continuous_tone_track(sr, 2.0, 1000.0, 0.5);
     write_wav(&path, &buf).expect("write");
     seed_head_only_analysis(&path, &cache, &buf, 180.0);
@@ -1126,13 +1227,11 @@ fn head_only_tail_is_faded() {
     let options = engine_opts(cache);
     let h = prepare_track_head_only(&options, &path, 0, 2.0).expect("prepare head");
 
-    // Well before the fade's 10ms window, the tone must still be at full
-    // amplitude.
     let hundred_ms = ((0.100 * f64::from(options.output_sample_rate)) as usize).max(1);
     let total_frames = h.samples.len() / 2;
     let window_end = total_frames.saturating_sub(hundred_ms * 2);
     let window_start = window_end.saturating_sub(hundred_ms);
-    let before_fade_peak = h.samples[window_start * 2..window_end * 2]
+    let before_fade_peak = h.samples.to_vec()[window_start * 2..window_end * 2]
         .iter()
         .fold(0.0f32, |m, &s| m.max(s.abs()));
     assert!(
@@ -1140,11 +1239,7 @@ fn head_only_tail_is_faded() {
         "well before the fade window the tone must still be loud, got {before_fade_peak}"
     );
 
-    // `fade_out_tail`'s linear ramp drives gain to exactly 0.0 at the very
-    // last frame regardless of the source signal's phase, so this holds
-    // exactly rather than merely "near zero" — a 10ms linear ramp over a
-    // constantly loud tone is not near zero anywhere except that one sample.
-    let last_frame = &h.samples[h.samples.len() - 2..];
+    let last_frame = &h.samples.to_vec()[h.samples.len() - 2..];
     assert_eq!(
         last_frame,
         &[0.0f32, 0.0f32],
@@ -1327,20 +1422,6 @@ fn head_only_skip_is_a_hard_cut() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Regression test for the real-hardware bug: rapid repeated taps of
-/// "next" during labeling arrived faster than the loader could refill a
-/// single `next_track` slot, so most taps landed on `None` and were
-/// silently dropped (`engine.rs`'s old `execute_jump`/`begin_nav` `return`
-/// path). The fix is `Engine::head_queue`: a bounded lookahead
-/// (`HEAD_ONLY_PREFETCH`) prepared *ahead of time*, so a burst of taps can
-/// be served entirely from what's already on hand.
-///
-/// This must NOT spin-wait for `next_track_path()` to become ready before
-/// each tap — that earlier pattern hid the bug (it always waited out
-/// exactly the gap the real bug exposed). Instead: prefill the queue once,
-/// then fire all 10 taps back-to-back with no render in between (taps
-/// outrunning the loader, same as a human outrunning a ~1s prepare), and
-/// require every one of them to land.
 #[test]
 fn head_only_skip_ten_times_never_stalls() {
     let _lock = engine_test_lock();
@@ -1349,8 +1430,6 @@ fn head_only_skip_ten_times_never_stalls() {
     let dir = temp_dir("head_only_skip10");
     let cache = dir.join("cache");
     let sr = 44_100u32;
-    // 1 active + 1 next + HEAD_ONLY_PREFETCH queued: exactly the runway the
-    // permit budget (`2 + prefetch`, seeded at construction) allows.
     let total = 2 + HEAD_ONLY_PREFETCH;
     let mut paths = Vec::new();
     let mut tracks = Vec::new();
@@ -1369,8 +1448,6 @@ fn head_only_skip_ten_times_never_stalls() {
     engine.set_realtime(true);
 
     let mut buf = vec![0.0f32; 1024 * 2];
-    // Prefill: let the background loader push every remaining track behind
-    // `next_track` into the queue. Not part of the burst being measured.
     let mut spins = 0u64;
     while engine.ready_ahead() < 1 + HEAD_ONLY_PREFETCH {
         let n = engine.render(&mut buf);
@@ -1378,11 +1455,8 @@ fn head_only_skip_ten_times_never_stalls() {
         spins += 1;
         assert!(spins < 2_000_000, "timed out prefilling the head queue");
     }
-    // Drop the startup TrackStarted (track 0, from construction) so only the
-    // burst's own events remain to check below.
     let _ = engine.poll_events();
 
-    // The burst: 10 taps, none waited on individually.
     let sender = engine.nav_sender();
     for _ in 0..10 {
         sender
@@ -1390,8 +1464,6 @@ fn head_only_skip_ten_times_never_stalls() {
             .expect("nav queue must have room for a 10-tap burst");
     }
 
-    // A single render call drains and applies the whole burst (labeling
-    // mode applies every queued action, not just the last).
     let n = engine.render(&mut buf);
     assert!(n > 0, "render stalled applying the 10-tap burst");
     let events = engine.poll_events();
@@ -1418,9 +1490,6 @@ fn head_only_skip_ten_times_never_stalls() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The head queue must actually fill up to `HEAD_ONLY_PREFETCH` behind
-/// `next_track` when there is enough material and permit budget for it —
-/// this is the runway the 10-tap burst above depends on.
 #[test]
 fn head_only_prefetch_fills_the_queue() {
     let _lock = engine_test_lock();
@@ -1429,8 +1498,6 @@ fn head_only_prefetch_fills_the_queue() {
     let dir = temp_dir("head_only_prefetch");
     let cache = dir.join("cache");
     let sr = 44_100u32;
-    // A couple extra tracks beyond what the queue can hold, to confirm the
-    // depth is actually capped and not just "however many happen to exist".
     let total = 2 + HEAD_ONLY_PREFETCH + 2;
     let mut options = engine_opts(cache.clone());
     options.head_only_secs = Some(2.0);
@@ -1455,8 +1522,6 @@ fn head_only_prefetch_fills_the_queue() {
         assert!(spins < 2_000_000, "timed out filling the head queue");
     }
 
-    // Give the loader more chances to run; the two surplus tracks must be
-    // dropped (surplus-drop safety net), not grow the queue past its cap.
     for _ in 0..2_000 {
         let n = engine.render(&mut buf);
         assert!(n > 0, "render stalled after the queue reached its cap");
@@ -1471,9 +1536,6 @@ fn head_only_prefetch_fills_the_queue() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Normal (non-labeling) mode must not grow a lookahead queue: exactly the
-/// same single-`next_track` behavior as before this change, even with a
-/// large playlist ready and waiting behind it.
 #[test]
 fn normal_mode_keeps_a_single_prepared_next() {
     let _lock = engine_test_lock();
@@ -1492,15 +1554,13 @@ fn normal_mode_keeps_a_single_prepared_next() {
         tracks.push(prepare_track(&options, &p, i as usize).expect("prepare"));
     }
 
+    let first_frames = tracks[0].frames;
     let mut engine = Engine::from_prepared(options, tracks).expect("engine");
     engine.set_realtime(true);
 
     let mut buf = vec![0.0f32; 1024 * 2];
-    // Bounded well under the ~1.5M frames the 6 six-second tracks hold in
-    // total (no `loop_playlist` for `from_prepared`'s finite `rest` list) --
-    // this only needs to stay inside track 0's own playback to observe the
-    // single-slot cap.
-    for _ in 0..300 {
+    let chunk_frames = (buf.len() / 2) as u64;
+    for _ in 0..first_frames.saturating_sub(1) / chunk_frames {
         let n = engine.render(&mut buf);
         assert!(n > 0, "render stalled");
         assert!(
@@ -1643,13 +1703,6 @@ fn head_only_hands_off_to_a_full_next_track() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Normal mode's single `next_track` slot has no runway for a burst, so
-/// `drain_nav_commands` must keep coalescing a burst down to only the last
-/// queued action -- exactly the pre-existing behavior, unchanged by adding
-/// the labeling-mode head queue. Uses the two `JumpTo*Intro` actions (not
-/// `TransitionTo*`) because those apply unconditionally and synchronously
-/// (no async tempo-analysis indirection), so "coalesced to last" vs.
-/// "applied every" produce different, directly observable outcomes.
 #[test]
 fn nav_burst_is_coalesced_when_labeling_is_off() {
     let _lock = engine_test_lock();
@@ -1680,7 +1733,6 @@ fn nav_burst_is_coalesced_when_labeling_is_off() {
     assert!(n > 0);
     let _ = engine.poll_events();
 
-    // One hop outside the burst, so `last_track` (rewind history) exists.
     engine.request_nav(NavAction::JumpToNextIntro);
     let n = engine.render(&mut buf);
     assert!(n > 0);
@@ -1692,9 +1744,6 @@ fn nav_burst_is_coalesced_when_labeling_is_off() {
         "setup hop must land on track 1, got {events:?}"
     );
 
-    // Wait for track 2 to arrive behind track 1 (the setup hop's push_history
-    // just armed the third permit) so the burst below has a real `next_track`
-    // to land on, independent of loader thread scheduling.
     let mut spins = 0u64;
     while engine.next_track_path().is_none() {
         let n = engine.render(&mut buf);
@@ -1704,9 +1753,6 @@ fn nav_burst_is_coalesced_when_labeling_is_off() {
     }
     let _ = engine.poll_events();
 
-    // The burst: Prev then Next, queued together before any render. Coalesced
-    // (normal mode) must apply only the last (Next) and never actually visit
-    // `path0` via the dropped Prev.
     let sender = engine.nav_sender();
     sender.send(NavAction::JumpToPrevIntro).unwrap();
     sender.send(NavAction::JumpToNextIntro).unwrap();
@@ -1733,11 +1779,6 @@ fn nav_burst_is_coalesced_when_labeling_is_off() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Labeling mode has runway (the head queue) for a burst, so every queued
-/// tap must be applied in order -- unlike normal mode's coalesce-to-last.
-/// Mirrors [`nav_burst_is_coalesced_when_labeling_is_off`] with the same
-/// Prev/Next burst shape, but in head-only mode the outcome must be the
-/// opposite: both hops execute, ending back where the burst started.
 #[test]
 fn nav_burst_applies_every_tap_when_labeling_is_on() {
     let _lock = engine_test_lock();
@@ -1767,9 +1808,6 @@ fn nav_burst_applies_every_tap_when_labeling_is_on() {
     assert!(n > 0);
     let _ = engine.poll_events();
 
-    // Wait for both remaining tracks (2, 3) to land in the head queue behind
-    // `next_track` (track 1), so the setup hop and the burst below are both
-    // resolved purely from queue state, independent of loader scheduling.
     let mut spins = 0u64;
     while engine.ready_ahead() < 3 {
         let n = engine.render(&mut buf);
@@ -1779,7 +1817,6 @@ fn nav_burst_applies_every_tap_when_labeling_is_on() {
     }
     let _ = engine.poll_events();
 
-    // One hop outside the burst (active becomes track 1, last_track = track 0).
     engine.request_nav(NavAction::TransitionToNext);
     let n = engine.render(&mut buf);
     assert!(n > 0);
@@ -1791,7 +1828,6 @@ fn nav_burst_applies_every_tap_when_labeling_is_on() {
         "setup hop must land on track 1, got {events:?}"
     );
 
-    // The burst: Prev then Next, queued together before any render.
     let sender = engine.nav_sender();
     sender.send(NavAction::TransitionToPrev).unwrap();
     sender.send(NavAction::TransitionToNext).unwrap();

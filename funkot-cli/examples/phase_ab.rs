@@ -14,6 +14,7 @@
 //! ```
 
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use funkot_cli::label_session::{
     bar_frames_for, boundary_frame_on_grid, build_candidate_clip_on_grid, click_grid,
@@ -21,6 +22,7 @@ use funkot_cli::label_session::{
     Side, NORMAL_HALF_WIDTH_BARS,
 };
 use funkot_cli::wav_write::{WavFormat, WavStreamWriter};
+use funkot_core::owned_wav::{Checkout, Opened};
 use funkot_core::{cache, decode::decode_file, TrackAnalysis};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -54,8 +56,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     std::fs::create_dir_all(&out_dir)?;
+    let checkout = Checkout::this();
+    let owned = checkout.open(SystemTime::now());
     for p in &paths {
-        render(p, &cache_dir, &out_dir, bars, side, &offsets)?;
+        render(p, &cache_dir, &out_dir, bars, side, &offsets, &owned)?;
     }
     Ok(())
 }
@@ -67,6 +71,7 @@ fn render(
     bars: u32,
     side: Side,
     offsets: &[f64],
+    owned: &Opened<'_>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let buf = decode_file(path)?;
     let analysis = cache::get_or_analyze(path, cache_dir, &buf)?;
@@ -77,9 +82,6 @@ fn render(
 
     match side {
         Side::Outro => {
-            // What the grid already corrected for, so a listener reading
-            // these clips knows whether `plus0` is the propagated grid or an
-            // already-shifted one.
             let applied =
                 music_end_bar(&buf, &analysis, bar_frames_for(&analysis, Side::Outro), 0)
                     .map(|end_bar| {
@@ -89,9 +91,6 @@ fn render(
             println!("{stem}  (grid already applies +{applied} beat)");
         }
         Side::Intro => {
-            // The labeling grid never shifts the intro side by a whole beat:
-            // `plus0` below is exactly the boundary `--label-sections` would
-            // click on, not a corrected one.
             println!(
                 "{stem}  (labeling applies no intro phase shift; plus0 is what labeling hears)"
             );
@@ -120,12 +119,6 @@ fn render(
             Side::Intro => grid,
         };
 
-        // Both numbers must describe the clip written just below, so they come
-        // from the same call `build_candidate_clip_on_grid` makes -- including
-        // the branch-consensus correction, which a bare
-        // `lock_boundary_to_groove` would miss. At `offset == 0` this is also
-        // exactly what `examples/click_phase_diag.rs` prints, so `plus0` can be
-        // cross-checked against that diagnostic verbatim.
         let nominal = boundary_frame_on_grid(clip_analysis, side, bars, shifted_grid);
         let locked = locked_boundary_on_grid(
             &buf,
@@ -146,13 +139,21 @@ fn render(
             shifted_grid,
         );
         let side_label = side.label();
-        let p = out_dir.join(format!("{stem}_{side_label}{bars:03}_plus{offset}beat.wav"));
-        let mut w = WavStreamWriter::create(&p, buf.sample_rate, WavFormat::F32)?;
-        w.write_interleaved(&clip)?;
-        w.finalize()?;
+        let name = format!("{stem}_{side_label}{bars:03}_plus{offset}beat.wav");
+        let ((), claimed) = owned.write_owned(
+            out_dir,
+            &name,
+            SystemTime::now(),
+            |p| -> Result<(), Box<dyn std::error::Error>> {
+                let mut w = WavStreamWriter::from_file(p, buf.sample_rate, WavFormat::F32)?;
+                w.write_interleaved(&clip)?;
+                w.finalize()?;
+                Ok(())
+            },
+        )?;
         println!(
-            "  {}  nominal={nominal} locked={locked} (+{offset} beat)",
-            p.display()
+            "  {}  nominal={nominal} locked={locked} (+{offset} beat) [{claimed}]",
+            out_dir.join(&name).display()
         );
     }
     Ok(())

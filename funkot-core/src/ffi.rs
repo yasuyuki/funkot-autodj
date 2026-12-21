@@ -61,8 +61,6 @@ pub struct FunkotEvent {
     pub detail: [c_char; 256],
 }
 
-/// Copy the largest valid UTF-8 prefix of `src` that fits in `dst` (leaving room
-/// for a trailing NUL). Always NUL-terminates when `dst` is non-empty.
 fn copy_utf8_prefix(dst: &mut [u8], src: &str) {
     if dst.is_empty() {
         return;
@@ -98,19 +96,19 @@ fn path_to_utf8(path: &std::path::Path) -> String {
 
 fn fill_event(out: &mut FunkotEvent, event: EngineEvent) {
     match event {
-        EngineEvent::TrackStarted { index, path } => {
+        EngineEvent::TrackStarted { index, path, .. } => {
             out.type_ = FunkotEventType::TrackStarted;
             out.track_index = i32::try_from(index).unwrap_or(i32::MAX);
             copy_utf8_c_array(&mut out.path, &path_to_utf8(&path));
             out.detail[0] = 0;
         }
-        EngineEvent::TransitionStarted { from, to } => {
+        EngineEvent::TransitionStarted { from, to, .. } => {
             out.type_ = FunkotEventType::TransitionStarted;
             out.track_index = -1;
             copy_utf8_c_array(&mut out.path, &path_to_utf8(&to));
             copy_utf8_c_array(&mut out.detail, &path_to_utf8(&from));
         }
-        EngineEvent::TrackFailed { path, message } => {
+        EngineEvent::TrackFailed { path, message, .. } => {
             out.type_ = FunkotEventType::TrackFailed;
             out.track_index = -1;
             copy_utf8_c_array(&mut out.path, &path_to_utf8(&path));
@@ -157,6 +155,7 @@ fn options_from_c(options: &FunkotOptions) -> std::result::Result<EngineOptions,
         output_sample_rate: options.output_sample_rate,
         cache_dir,
         head_only_secs: None,
+        capture_first_live_provenance: true,
     })
 }
 
@@ -255,7 +254,6 @@ pub unsafe extern "C" fn funkot_engine_new(
         };
         match Engine::new(engine_opts, playlist) {
             Ok(mut engine) => {
-                // Match cpal live path: audio hosts must not sleep in render.
                 engine.set_realtime(true);
                 Box::into_raw(Box::new(FunkotEngine {
                     engine,

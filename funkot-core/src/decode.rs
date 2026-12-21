@@ -2,8 +2,9 @@
 
 use std::fs::File;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(any(test, feature = "testutil"))]
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error as SymphoniaError;
@@ -90,7 +91,6 @@ fn open_format<'s>(
         match IsoMp4Reader::try_probe_new(mss, fmt_opts.clone()) {
             Ok(format) => return Ok(format),
             Err(e) => {
-                // Re-open for probe fallback (mss was consumed).
                 let file = File::open(path).map_err(|io| {
                     Error::Decode(format!(
                         "isomp4 open failed for '{}' ({e}); re-open: {io}",
@@ -128,9 +128,22 @@ fn probe_format<'s>(
         })
 }
 
-/// Decode an entire audio file to stereo f32 at native sample rate, using
-/// symphonia directly (no ffmpeg fallback). See [`decode_file`].
-fn decode_native(path: &Path) -> Result<AudioBuffer> {
+const MAX_PREALLOC_FRAMES: u64 = 48_000 * 60 * 30;
+
+#[derive(Clone, Copy)]
+pub(crate) enum DecodeLimit {
+    Frames(u64),
+    Secs(f64),
+}
+
+fn decode_native(
+    path: &Path,
+    limit: Option<DecodeLimit>,
+    shutdown: Option<&AtomicBool>,
+) -> Result<AudioBuffer> {
+    if shutdown.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+        return Err(Error::Engine("cancelled".into()));
+    }
     let file = File::open(path)?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
 
@@ -163,15 +176,18 @@ fn decode_native(path: &Path) -> Result<AudioBuffer> {
     }
 
     let mut sample_rate = audio_params.sample_rate.filter(|&r| r > 0);
+    let mut max_frames = match (&limit, sample_rate) {
+        (Some(DecodeLimit::Frames(frames)), _) => Some((*frames).max(1)),
+        (Some(DecodeLimit::Secs(secs)), Some(sr)) => {
+            Some(((secs * f64::from(sr)).round() as u64).max(1))
+        }
+        _ => None,
+    };
 
     let dec_opts = AudioDecoderOptions::default();
     let mut decoder = symphonia::default::get_codecs()
         .make_audio_decoder(audio_params, &dec_opts)
         .map_err(|e| {
-            // The container was recognized but no decoder exists for its
-            // codec (e.g. Opus inside Ogg) — this is the ffmpeg fallback's
-            // entry point in `decode_file`, so it must be `UnsupportedFormat`
-            // and not `Decode`.
             Error::UnsupportedFormat(format!(
                 "cannot create decoder for '{}': {}",
                 path.display(),
@@ -179,10 +195,23 @@ fn decode_native(path: &Path) -> Result<AudioBuffer> {
             ))
         })?;
 
-    let mut samples = Vec::new();
+    let capacity_frames = match (track.num_frames, max_frames) {
+        (Some(n), Some(m)) => n.min(m),
+        (Some(n), None) => n,
+        (None, Some(m)) => m,
+        (None, None) => 0,
+    }
+    .min(MAX_PREALLOC_FRAMES) as usize;
+    let mut samples = Vec::with_capacity(capacity_frames.saturating_mul(2));
     let mut packet_buf = Vec::new();
 
     loop {
+        if shutdown.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+            return Err(Error::Engine("cancelled".into()));
+        }
+        if max_frames.is_some_and(|m| (samples.len() / 2) as u64 >= m) {
+            break;
+        }
         let packet = match format.next_packet() {
             Ok(Some(packet)) => packet,
             Ok(None) => break,
@@ -215,6 +244,11 @@ fn decode_native(path: &Path) -> Result<AudioBuffer> {
                 }
                 if sample_rate.is_none() {
                     sample_rate = Some(rate);
+                    if max_frames.is_none() {
+                        if let Some(DecodeLimit::Secs(secs)) = &limit {
+                            max_frames = Some(((secs * f64::from(rate)).round() as u64).max(1));
+                        }
+                    }
                 }
 
                 let channels = audio_buf.spec().channels().count();
@@ -237,6 +271,13 @@ fn decode_native(path: &Path) -> Result<AudioBuffer> {
         }
     }
 
+    if let Some(m) = max_frames {
+        let max_samples = (m as usize).saturating_mul(2);
+        if samples.len() > max_samples {
+            samples.truncate(max_samples);
+        }
+    }
+
     let sample_rate = sample_rate.ok_or_else(|| {
         Error::Decode(format!(
             "could not determine sample rate for '{}'",
@@ -250,6 +291,31 @@ fn decode_native(path: &Path) -> Result<AudioBuffer> {
         frames,
         samples,
     })
+}
+
+pub(crate) fn decode_file_bounded(
+    path: &Path,
+    limit: Option<DecodeLimit>,
+    shutdown: Option<&AtomicBool>,
+) -> Result<AudioBuffer> {
+    #[cfg(any(test, feature = "testutil"))]
+    DECODE_FILE_CALLS.fetch_add(1, Ordering::SeqCst);
+
+    match decode_native(path, limit, shutdown) {
+        Err(Error::UnsupportedFormat(why)) => {
+            let converted = crate::convert::to_flac_cached(path)
+                .map_err(|e| with_native_failure_context(e, &why))?;
+            decode_native(&converted, limit, shutdown).map_err(|e| {
+                Error::Decode(format!(
+                    "'{}': native decode failed ({why}); ffmpeg conversion to '{}' \
+                     succeeded but decoding the converted file also failed: {e}",
+                    path.display(),
+                    converted.display()
+                ))
+            })
+        }
+        other => other,
+    }
 }
 
 /// Decode an entire audio file to stereo f32 at native sample rate.
@@ -266,29 +332,9 @@ fn decode_native(path: &Path) -> Result<AudioBuffer> {
 /// one. Without ffmpeg on `PATH`, such formats fail with
 /// [`Error::UnsupportedFormat`].
 pub fn decode_file(path: &Path) -> Result<AudioBuffer> {
-    #[cfg(any(test, feature = "testutil"))]
-    DECODE_FILE_CALLS.fetch_add(1, Ordering::SeqCst);
-
-    match decode_native(path) {
-        Err(Error::UnsupportedFormat(why)) => {
-            let converted = crate::convert::to_flac_cached(path)
-                .map_err(|e| with_native_failure_context(e, &why))?;
-            decode_native(&converted).map_err(|e| {
-                Error::Decode(format!(
-                    "'{}': native decode failed ({why}); ffmpeg conversion to '{}' \
-                     succeeded but decoding the converted file also failed: {e}",
-                    path.display(),
-                    converted.display()
-                ))
-            })
-        }
-        other => other,
-    }
+    decode_file_bounded(path, None, None)
 }
 
-/// Append the original `decode_native` failure reason to a conversion error,
-/// keeping the error's variant (so an ffmpeg-not-found error, for example,
-/// stays [`Error::UnsupportedFormat`]).
 fn with_native_failure_context(e: Error, native_why: &str) -> Error {
     match e {
         Error::UnsupportedFormat(m) => {
@@ -301,11 +347,6 @@ fn with_native_failure_context(e: Error, native_why: &str) -> Error {
     }
 }
 
-/// Convert interleaved multi-channel samples to interleaved stereo.
-///
-/// - 1ch → duplicate to L/R
-/// - 2ch → as-is
-/// - >2ch → take channels 0 and 1
 fn append_as_stereo(dst: &mut Vec<f32>, interleaved: &[f32], channels: usize) {
     if channels == 0 || interleaved.is_empty() {
         return;
@@ -433,20 +474,17 @@ mod tests {
             sample_rate: 48_000,
             frames: 4,
             samples: vec![
-                1.0, 3.0, // → 2.0
-                2.0, 4.0, // → 3.0
-                0.0, 2.0, // → 1.0
-                -2.0, 0.0, // → -1.0
+                1.0, 3.0,
+                2.0, 4.0,
+                0.0, 2.0,
+                -2.0, 0.0,
             ],
         };
 
         assert_eq!(buf.mono(), vec![2.0, 3.0, 1.0, -1.0]);
         assert_eq!(buf.mono_range(1, 2), vec![3.0, 1.0]);
-        // start past end → empty
         assert!(buf.mono_range(10, 5).is_empty());
-        // len clamps to end
         assert_eq!(buf.mono_range(2, 100), vec![1.0, -1.0]);
-        // start + len overflow clamps
         assert_eq!(buf.mono_range(u64::MAX - 1, 10), Vec::<f32>::new());
     }
 
@@ -456,12 +494,6 @@ mod tests {
         std::fs::write(&path, b"not an audio file at all").expect("write bogus");
         let err = decode_file(&path).expect_err("should fail");
         let _ = std::fs::remove_file(&path);
-        // Without ffmpeg on PATH this is `UnsupportedFormat` straight from
-        // decode_native's probe failure. With ffmpeg present, decode_file
-        // also tries the conversion fallback; ffmpeg can't make sense of
-        // this file either and fails, so the error becomes `Decode` — but
-        // either way the original probe failure has to still be in the
-        // message (see `with_native_failure_context`).
         let msg = match &err {
             Error::UnsupportedFormat(msg) | Error::Decode(msg) => msg,
             other => panic!("expected UnsupportedFormat or Decode, got {other}"),
@@ -479,5 +511,24 @@ mod tests {
             extension_lower(Path::new("Track.M4A")).as_deref(),
             Some("m4a")
         );
+    }
+
+    #[test]
+    fn decode_file_bounded_caps_frames_and_honors_shutdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bounded.wav");
+        let buf = crate::testutil::synth_track(180.0, 2, 2, 2, SAMPLE_RATE);
+        crate::testutil::write_wav_file(File::create(&path).unwrap(), &buf).unwrap();
+
+        let limited = decode_file_bounded(&path, Some(DecodeLimit::Frames(1234)), None).unwrap();
+        assert_eq!(limited.frames, 1234);
+        assert_eq!(limited.samples.len(), 1234 * 2);
+
+        let secs = decode_file_bounded(&path, Some(DecodeLimit::Secs(0.5)), None).unwrap();
+        assert_eq!(secs.frames, (SAMPLE_RATE as f64 * 0.5).round() as u64);
+
+        let shutdown = AtomicBool::new(true);
+        let err = decode_file_bounded(&path, None, Some(&shutdown)).unwrap_err();
+        assert!(matches!(err, Error::Engine(_)));
     }
 }

@@ -1,19 +1,3 @@
-//! funkot-core: Funkot auto-DJ mixing engine.
-//!
-//! Design summary (see README for the full spec):
-//! - Funkot tracks are nominally 180 BPM; intros/outros are steady machine
-//!   rhythm, mid-song tempo is unreliable. Only the head/tail are analyzed.
-//! - Every track is time-stretched by a single constant ratio
-//!   `target_bpm / track_intro_bpm` where `target_bpm = 180 * rate`
-//!   (rate defaults to 1.10 → 198 BPM). Pitch is preserved by default.
-//! - Transition is scheduled backward from the next track's intro end (T0):
-//!   next enters `2·fade_bars + MAIN_GAP_BARS` earlier (HPF, vol 0), fades in
-//!   linearly over `fade_bars`, then HPF flips to the previous track and that
-//!   track fades out linearly so it reaches silence exactly [`MAIN_GAP_BARS`]
-//!   (8) bars before T0; the previous deck is dropped at that endpoint.
-//!   Long intros are entered mid-way (`skip`) so the audible overlap stays the
-//!   fade pair only (~8 bars at default F=4).
-
 pub mod analysis;
 pub mod cache;
 pub mod convert;
@@ -23,9 +7,15 @@ pub mod features;
 pub mod ffi;
 pub mod filter;
 pub mod labels;
+pub mod pcm;
 pub mod stretch;
 pub mod structure;
+mod first_live;
+mod manual_navigation;
+mod transition_geometry;
 
+#[cfg(any(test, feature = "testutil"))]
+pub mod owned_wav;
 #[cfg(any(test, feature = "testutil"))]
 pub mod testdata;
 #[cfg(any(test, feature = "testutil"))]
@@ -42,9 +32,7 @@ pub const NOMINAL_BPM: f64 = 180.0;
 /// Beats per bar (Funkot is straight 4/4).
 pub const BEATS_PER_BAR: u32 = 4;
 
-/// Bars of the next track's intro that remain after the previous track's
-/// fade-out has completed (and before the next main section starts).
-pub const MAIN_GAP_BARS: u32 = 8;
+pub use transition_geometry::MAIN_GAP_BARS;
 
 /// Obsolete: the compact schedule always leaves exactly [`MAIN_GAP_BARS`] of
 /// next-intro solo; long intros are entered via `skip` instead of a longer
@@ -76,7 +64,7 @@ pub struct ClassifyScores {
     pub tail_half_ratio: f64,
 }
 
-/// serde_json rejects `f64::INFINITY`; map non-finite ↔ JSON `null`.
+/// serde_json writes non-finite `f64` as `null` but cannot read `null` back as `f64`; read `null` as `+inf`.
 mod serde_inf_f64 {
     use serde::{Deserialize, Deserializer, Serializer};
 
@@ -135,10 +123,10 @@ pub struct TrackAnalysis {
     #[serde(default)]
     pub track_bars: u32,
     /// Outro mix-trigger length in bars (from file end): where the
-    /// transition *starts*. [`Self::outro_structure_bars`] plus the mix
-    /// lead-in, so that the transition — two fades and [`MAIN_GAP_BARS`],
-    /// 16 bars in total — finishes exactly where the outro begins. The outro
-    /// itself is never mixed over.
+    /// transition starts, measured in bars from the end. A valid structural
+    /// boundary gets up to 16 bars of lead, bounded by the track body after
+    /// the intro. Default four-bar fades use that lead; short or contradictory
+    /// material may require a shorter or simple transition.
     pub outro_bars: u32,
     /// Musical main→outro *structural* boundary in bars from file end —
     /// where the energy/mid-high content actually collapses, independent of
@@ -154,17 +142,12 @@ pub struct TrackAnalysis {
     /// than re-deriving, and it is what offline evaluation against
     /// hand-labeled ground truth compares.
     ///
-    /// **Invariant: `outro_structure_bars <= outro_bars` always holds** —
-    /// the structural boundary is never farther from the file end than the
-    /// mix trigger derived from it. True by construction since cache version
-    /// 10: `analysis::outro_trigger_bars` never returns less than the
-    /// boundary it is handed. Hand-edited triggers don't go through that rule,
-    /// so `cache::set_manual_bars` / `cache::apply_manual_overrides` lower this
-    /// field to match instead. `0` only in stripped/manual-only cache entries pending
-    /// reanalysis (see `cache::purge_auto`); a completed analysis always
-    /// sets a real value. Added in cache version 9; absent (defaults to 0)
-    /// on entries written before that, but those are already invalidated by
-    /// the version bump.
+    /// For a boundary within the track body after the intro,
+    /// `outro_structure_bars <= outro_bars`. A contradictory boundary can
+    /// exceed the clipped trigger; the estimate is retained for evaluation.
+    /// Manual trigger overrides separately lower the structural count to the
+    /// requested trigger when needed. Zero also denotes stripped/manual-only
+    /// entries pending reanalysis. Added in cache version 9.
     #[serde(default)]
     pub outro_structure_bars: u32,
     /// `true` when either intro or outro bar count is low-confidence
@@ -192,7 +175,7 @@ pub struct TrackAnalysis {
     /// analyzer would be scored against a boundary a human typed in.
     #[serde(default)]
     pub outro_structure_bars_manual: bool,
-    /// Auto fields were stripped; next load reanalyzes and merges manual bars.
+    /// Auto fields are incomplete or obsolete; next load reanalyzes and merges manual bars.
     #[serde(default)]
     pub needs_reanalysis: bool,
     /// `true` when the low-band onsets lock hard enough onto the 172–188 BPM
@@ -252,6 +235,12 @@ pub struct EngineOptions {
     /// requires restarting the engine.
     #[serde(skip)]
     pub head_only_secs: Option<f64>,
+    #[serde(skip, default = "default_capture_first_live_provenance")]
+    pub capture_first_live_provenance: bool,
+}
+
+fn default_capture_first_live_provenance() -> bool {
+    true
 }
 
 impl Default for EngineOptions {
@@ -267,6 +256,7 @@ impl Default for EngineOptions {
             output_sample_rate: 48_000,
             cache_dir: std::path::PathBuf::from("funkot-cache"),
             head_only_secs: None,
+            capture_first_live_provenance: true,
         }
     }
 }
