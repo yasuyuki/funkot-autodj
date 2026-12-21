@@ -11,7 +11,7 @@ fn track_at(index: usize, bpm: f64, sr: u32) -> PreparedTrack {
     let outro = frames - (16.0 * sr as f64 * 60.0 / bpm * 4.0).round() as u64;
     PreparedTrack {
         path: PathBuf::from(format!("manual-{index}.wav")), playlist_index: index,
-        samples: Arc::new(audio.samples), frames, first_downbeat_out: 0,
+        samples: Arc::new(crate::pcm::Pcm::from(audio.samples)), frames, first_downbeat_out: 0,
         outro_start_out: outro, outro_end_anchored_out: outro,
         intro_bars: 16, outro_bars: 16, gain_linear: 1.0, preview: false, head_only: false,
     }
@@ -90,7 +90,7 @@ fn manual_plan_rejects_bad_marker_and_does_not_bridge_a_break() {
     assert!(marker.simple);
     assert_eq!(marker.reason, "structural marker uncertain");
     active.first_downbeat_out = 0;
-    Arc::make_mut(&mut active.samples)[2 * 58_800 * 2..3 * 58_800 * 2].fill(0.0);
+    Arc::make_mut(&mut active.samples).edit(|s| s[2 * 58_800 * 2..3 * 58_800 * 2].fill(0.0));
     let earliest = 8 * 58_800 + 100;
     let recovered = build_manual_plan(request(&active, &next, earliest, 4));
     assert!(!recovered.simple, "{}", recovered.reason);
@@ -103,7 +103,7 @@ fn manual_plan_rejects_bad_marker_and_does_not_bridge_a_break() {
     assert!(recovered.entry + recovered.fade_out_end <= next.frames);
 
     let mut overlap_break = track(2, 180.0);
-    Arc::make_mut(&mut overlap_break.samples)[10 * 58_800 * 2..11 * 58_800 * 2].fill(0.0);
+    Arc::make_mut(&mut overlap_break.samples).edit(|s| s[10 * 58_800 * 2..11 * 58_800 * 2].fill(0.0));
     let delayed = build_manual_plan(request(&overlap_break, &next, 8 * 58_800, 4));
     assert!(!delayed.simple, "{}", delayed.reason);
     assert_eq!(delayed.start, 11 * 58_800);
@@ -111,8 +111,8 @@ fn manual_plan_rejects_bad_marker_and_does_not_bridge_a_break() {
     for bpm in [90.0, 120.0] {
         let mut excursion = active.clone();
         let different_tempo = synth_track(bpm, 4, 0, 0, 44_100);
-        Arc::make_mut(&mut excursion.samples)[10 * 58_800 * 2..14 * 58_800 * 2]
-            .copy_from_slice(&different_tempo.samples[..4 * 58_800 * 2]);
+        Arc::make_mut(&mut excursion.samples).edit(|s| s[10 * 58_800 * 2..14 * 58_800 * 2]
+            .copy_from_slice(&different_tempo.samples[..4 * 58_800 * 2]));
         let mut req = request(&excursion, &next, 8 * 58_800, 4);
         req.deadline = 12 * 58_800;
         let rejected = build_manual_plan(req);
@@ -121,7 +121,7 @@ fn manual_plan_rejects_bad_marker_and_does_not_bridge_a_break() {
     }
 
     let mut broken_target = next.clone();
-    Arc::make_mut(&mut broken_target.samples)[2 * 58_800 * 2..3 * 58_800 * 2].fill(0.0);
+    Arc::make_mut(&mut broken_target.samples).edit(|s| s[2 * 58_800 * 2..3 * 58_800 * 2].fill(0.0));
     let rejected = build_manual_plan(request(&active, &broken_target, earliest, 4));
     assert!(!rejected.simple, "{}", rejected.reason);
 }
@@ -132,7 +132,7 @@ fn manual_plan_uses_simple_fade_when_no_safe_overlap_precedes_deadline() {
     let bar = 58_800usize;
     let mut active = track(0, 180.0);
     let next = track(1, 180.0);
-    Arc::make_mut(&mut active.samples)[10 * bar * 2..20 * bar * 2].fill(0.0);
+    Arc::make_mut(&mut active.samples).edit(|s| s[10 * bar * 2..20 * bar * 2].fill(0.0));
     let mut req = request(&active, &next, 8 * bar as u64, 4);
     req.deadline = 12 * bar as u64;
 
@@ -147,11 +147,11 @@ fn manual_plan_beat_syncs_target_after_a_historical_break() {
     let mut next = track(1, 180.0);
     let audio = synth_track(180.0, 64, 16, 16, 44_100);
     next.frames = audio.frames;
-    next.samples = Arc::new(audio.samples);
+    next.samples = Arc::new(crate::pcm::Pcm::from(audio.samples));
     next.intro_bars = 64;
     next.outro_start_out = 80 * 58_800;
     next.outro_end_anchored_out = next.outro_start_out;
-    Arc::make_mut(&mut next.samples)[2 * 58_800 * 2..3 * 58_800 * 2].fill(0.0);
+    Arc::make_mut(&mut next.samples).edit(|s| s[2 * 58_800 * 2..3 * 58_800 * 2].fill(0.0));
 
     let plan = build_manual_plan(request(&active, &next, 4 * 58_800 + 100, 4));
     assert!(!plan.simple, "{}", plan.reason);
@@ -160,26 +160,26 @@ fn manual_plan_beat_syncs_target_after_a_historical_break() {
     assert!(plan.entry > 40 * 58_800, "entry must use the prepared overlap, not the head");
 
     let mut broken_active = active.clone();
-    Arc::make_mut(&mut broken_active.samples)[2 * 58_800 * 2..3 * 58_800 * 2].fill(0.0);
+    Arc::make_mut(&mut broken_active.samples).edit(|s| s[2 * 58_800 * 2..3 * 58_800 * 2].fill(0.0));
     let both_unknown = build_manual_plan(request(&broken_active, &next, 4 * 58_800 + 100, 4));
     assert!(!both_unknown.simple, "{}", both_unknown.reason);
     assert_eq!(both_unknown.reason, "beat sync: both structural identities unknown");
 
     let mut active_overlap_break = active.clone();
-    Arc::make_mut(&mut active_overlap_break.samples)[10 * 58_800 * 2..11 * 58_800 * 2].fill(0.0);
+    Arc::make_mut(&mut active_overlap_break.samples).edit(|s| s[10 * 58_800 * 2..11 * 58_800 * 2].fill(0.0));
     let delayed = build_manual_plan(request(&active_overlap_break, &next, 8 * 58_800, 4));
     assert!(!delayed.simple, "{}", delayed.reason);
     assert_eq!(delayed.start, 11 * 58_800);
 
     let mut overlap_break = next.clone();
-    Arc::make_mut(&mut overlap_break.samples)[50 * 58_800 * 2..51 * 58_800 * 2].fill(0.0);
+    Arc::make_mut(&mut overlap_break.samples).edit(|s| s[50 * 58_800 * 2..51 * 58_800 * 2].fill(0.0));
     let rejected = build_manual_plan(request(&active, &overlap_break, 4 * 58_800 + 100, 4));
     assert!(!rejected.simple, "{}", rejected.reason);
     assert!(rejected.entry > next.first_downbeat_out);
     let mut slow_overlap = next.clone();
     let slow = synth_track(90.0, 2, 0, 0, 44_100);
-    Arc::make_mut(&mut slow_overlap.samples)[50 * 58_800 * 2..54 * 58_800 * 2]
-        .copy_from_slice(&slow.samples);
+    Arc::make_mut(&mut slow_overlap.samples).edit(|s| s[50 * 58_800 * 2..54 * 58_800 * 2]
+        .copy_from_slice(&slow.samples));
     let rejected = build_manual_plan(request(&active, &slow_overlap, 4 * 58_800 + 100, 4));
     assert!(rejected.simple);
     assert!(rejected.entry >= next.first_downbeat_out,
@@ -230,7 +230,7 @@ fn aborting_restart_does_not_release_a_shared_loader_permit() {
         vec![track(0, 180.0), track(1, 180.0)],
     ).unwrap();
     let (tx, rx) = mpsc::sync_channel(3);
-    engine.permit_tx = tx;
+    engine.permit_tx = Some(tx);
     let restart = engine.manual_simple_plan(NavAction::RestartCurrent, "test restart").unwrap();
     engine.commit_manual_plan(restart);
     engine.abort_active_transition();
@@ -250,8 +250,8 @@ fn real_worker_correction_reaches_realtime_output_at_exact_sample() {
         let mut next = track_at(1, 180.0, sr);
         let delay = (sr as f64 * 60.0 / 180.0 / 4.0).round() as usize;
         let mut delayed = vec![0.0; delay * 2];
-        delayed.extend_from_slice(&next.samples);
-        next.samples = Arc::new(delayed);
+        delayed.extend_from_slice(&next.samples.to_vec());
+        next.samples = Arc::new(crate::pcm::Pcm::from(delayed));
         next.frames = (next.samples.len() / 2) as u64;
         let options = EngineOptions { rate: 1.0, output_sample_rate: sr, ..EngineOptions::default() };
         let mut engine = Engine::from_prepared(options.clone(), vec![active.clone(), next.clone()]).unwrap();
@@ -340,7 +340,7 @@ fn engine_adopts_deadline_limited_one_bar_plan_at_its_exact_deadline() {
 fn manual_syncopated_groove_keeps_structural_four_bar_plan() {
     let audio = crate::analysis_tests::syncopated_pulse_track(180.0, 48, 44_100);
     let mut active = track(0, 180.0);
-    active.samples = Arc::new(audio.samples);
+    active.samples = Arc::new(crate::pcm::Pcm::from(audio.samples));
     active.frames = audio.frames;
     let mut next = active.clone();
     next.path = PathBuf::from("syncopated-next.wav");
@@ -361,11 +361,11 @@ fn manual_plan_shortens_a_sparse_target_overlap_before_simple_fade() {
     let mut target = track(1, 180.0);
     let audio = synth_track(180.0, 64, 16, 16, 44_100);
     target.frames = audio.frames;
-    target.samples = Arc::new(audio.samples);
+    target.samples = Arc::new(crate::pcm::Pcm::from(audio.samples));
     target.intro_bars = 64;
     target.outro_start_out = 80 * bar as u64;
     target.outro_end_anchored_out = target.outro_start_out;
-    Arc::make_mut(&mut target.samples)[50 * bar * 2..51 * bar * 2].fill(0.0);
+    Arc::make_mut(&mut target.samples).edit(|s| s[50 * bar * 2..51 * bar * 2].fill(0.0));
 
     assert!(crate::analysis::local_sync_span(
         &target.samples, 48 * bar as u64, 56 * bar as u64, 44_100, 180.0,

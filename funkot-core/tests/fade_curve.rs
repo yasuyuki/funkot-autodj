@@ -298,6 +298,7 @@ fn linear_fade_full_span_constant_signal() {
         output_sample_rate: sr,
         cache_dir: cache.clone(),
         head_only_secs: None,
+        capture_first_live_provenance: true,
     };
     let plan = plan_transition(4, intro, outro);
     assert_eq!(plan.f_eff, 4, "fade must remain 4 bars");
@@ -448,6 +449,7 @@ fn prev_deck_hard_stop_no_residual_after_fade_out() {
         output_sample_rate: sr,
         cache_dir: cache,
         head_only_secs: None,
+        capture_first_live_provenance: true,
     };
     let plan = plan_transition(4, intro, outro);
     assert_eq!(plan.f_eff, 4);
@@ -602,6 +604,7 @@ fn hpf_route_handoff_has_no_central_step_and_is_chunk_independent() {
         output_sample_rate: sr,
         cache_dir: cache,
         head_only_secs: None,
+        capture_first_live_provenance: true,
     };
     let prepared = prepare_tracks_parallel(&options, &[low_path, high_path], 1).expect("prepare once");
     let handoff_span = (options.bar_frames() / f64::from(BEATS_PER_BAR)).round() as usize;

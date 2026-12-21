@@ -82,7 +82,7 @@ NDK/API constants or CI's LLVM installer. Rust changes must keep all Dockerfiles
 and CI aligned; the dependency-policy job checks this before merge.
 
 For candidates without compiling or building a container, use an installed
-Cargo matching CI's `RUST_VERSION`, from the repository root:
+Cargo matching the version in `rust-toolchain.toml`, from the repository root:
 
 ```sh
 cargo update --dry-run

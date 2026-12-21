@@ -421,7 +421,7 @@ impl Directory {
         if !single_regular(&file)? { return Err(invalid("not a single-link regular file")); } Ok(file)
     }
     fn lock(&self, output: &Path) -> io::Result<File> {
-        let name = format!(".funkot-wav-{:x}.lock", Sha256::digest(output.as_os_str().as_encoded_bytes()));
+        let name = format!(".funkot-wav-{}.lock", crate::cache::hex_encode(&Sha256::digest(output.as_os_str().as_encoded_bytes())));
         #[cfg(windows)]
         { return windows::lock(self, &name); }
         #[cfg(not(windows))]
@@ -481,7 +481,7 @@ fn hash_file(file: &File) -> io::Result<String> {
     use std::io::{Seek, SeekFrom};
     let mut file = file.try_clone()?; file.seek(SeekFrom::Start(0))?;
     let mut hash = Sha256::new(); let mut buf = [0u8; 65536];
-    loop { let n = file.read(&mut buf)?; if n == 0 { break } hash.update(&buf[..n]); } Ok(format!("{:x}", hash.finalize()))
+    loop { let n = file.read(&mut buf)?; if n == 0 { break } hash.update(&buf[..n]); } Ok(crate::cache::hex_encode(&hash.finalize()))
 }
 fn absolute(path: &Path) -> io::Result<PathBuf> {
     #[cfg(windows)]

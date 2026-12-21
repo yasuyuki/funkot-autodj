@@ -7,6 +7,7 @@ pub mod features;
 pub mod ffi;
 pub mod filter;
 pub mod labels;
+pub mod pcm;
 pub mod stretch;
 pub mod structure;
 mod first_live;
@@ -234,6 +235,12 @@ pub struct EngineOptions {
     /// requires restarting the engine.
     #[serde(skip)]
     pub head_only_secs: Option<f64>,
+    #[serde(skip, default = "default_capture_first_live_provenance")]
+    pub capture_first_live_provenance: bool,
+}
+
+fn default_capture_first_live_provenance() -> bool {
+    true
 }
 
 impl Default for EngineOptions {
@@ -249,6 +256,7 @@ impl Default for EngineOptions {
             output_sample_rate: 48_000,
             cache_dir: std::path::PathBuf::from("funkot-cache"),
             head_only_secs: None,
+            capture_first_live_provenance: true,
         }
     }
 }
