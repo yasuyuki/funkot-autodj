@@ -129,10 +129,10 @@ Jika kedua sisi high-confidence, `intro < outro` tetap dipertahankan
 (untuk intro pendek; sisi low-confidence tetap dikoreksi konservatif).
 Jika hanya mengubah `outro_bars`, sesuaikan juga `outro_start` =
 `total_frames − outro_bars × bar_len` (tidak dihitung ulang saat load).
-Cache memakai nomor versi (saat ini v15). Entri v14 yang terbaca dianalisis ulang dengan aturan
-kandidat baru. Nilai intro, pemicu, dan batas struktur manual tetap dipertahankan,
+Cache memakai nomor versi (saat ini v16). Entri v15 yang terbaca dianalisis ulang dengan
+pencarian tempo baru. Nilai intro, pemicu, dan batas struktur manual tetap dipertahankan,
 termasuk nilai 8 bar dan pembatalan manual. Hanya analisis ulang yang berhasil
-disimpan sebagai v15. Versi lebih lama atau tidak dikenal, data rusak, dan mode
+disimpan sebagai v16. Versi lebih lama atau tidak dikenal, data rusak, dan mode
 outro manual yang bertentangan menghasilkan error tanpa menimpa data asli.
 Kegagalan penulisan juga mempertahankan entri sebelumnya.
 
