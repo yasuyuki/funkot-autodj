@@ -33,7 +33,7 @@ const OUTRO_UNDERESTIMATE_WEIGHT: f64 = 2.0;
 const COST_NORM_BARS: f64 = 16.0;
 
 const GRID_BPM_MIN: f64 = 172.0;
-const GRID_BPM_MAX: f64 = 188.0;
+const GRID_BPM_MAX: f64 = 210.0;
 const GRID_BPM_DRIFT_MAX: f64 = 1.0;
 
 const CANDIDATE_BARS: [u32; 7] = [8, 16, 32, 48, 64, 80, 96];

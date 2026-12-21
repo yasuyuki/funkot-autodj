@@ -13,8 +13,10 @@ use crate::{
 };
 
 /// Cache format version; bump when the analyzer changes incompatibly.
-pub const CACHE_VERSION: u32 = 15;
-const PREVIOUS_CACHE_VERSION: u32 = 14;
+/// 16: the source-tempo grid reaches 210 BPM, so pre-accelerated Funkot gets
+/// its real tempo and verdict.
+pub const CACHE_VERSION: u32 = 16;
+const PREVIOUS_CACHE_VERSION: u32 = 15;
 
 const HASH_CHUNK: u64 = 64 * 1024;
 
@@ -130,7 +132,7 @@ fn read_entry(path: &Path) -> std::result::Result<CacheLookup, ReadError> {
     Ok(CacheLookup::Hit(analysis))
 }
 
-/// Read with diagnostics. v14 hits require reanalysis and retain their version.
+/// Read with diagnostics. v15 hits require reanalysis and retain their version.
 /// Missing entries and unsupported versions are ordinary outcomes; invalid
 /// hashes, conflicting manual modes, corrupt JSON and I/O failures are errors.
 /// This performs file I/O and must not run in an audio callback.
@@ -144,7 +146,7 @@ pub fn load_checked(cache_dir: &Path, hash: &str) -> Result<CacheLookup> {
 /// caches and propagate read errors without running analysis;
 /// this compatibility lookup is also used by polling callers and does not log.
 /// Stored classify scores are re-evaluated against the current verdict rule.
-/// A v14 hit remains incomplete until successful reanalysis.
+/// A v15 hit remains incomplete until successful reanalysis.
 pub fn load(cache_dir: &Path, hash: &str) -> Option<TrackAnalysis> {
     match load_checked(cache_dir, hash) {
         Ok(CacheLookup::Hit(analysis)) => Some(analysis),
@@ -774,8 +776,8 @@ mod tests {
     }
 
     #[test]
-    fn v14_reanalysis_preserves_each_manual_mode_and_explicit_clears() {
-        let dir = TempDir::new("v14-modes");
+    fn previous_version_reanalysis_preserves_each_manual_mode_and_explicit_clears() {
+        let dir = TempDir::new("previous-version-modes");
         let source = dir.path().join("source.wav");
         fs::write(&source, b"same source hash through migration").unwrap();
         let hash = content_hash(&source).unwrap();
@@ -784,7 +786,7 @@ mod tests {
         for intro_manual in [false, true] {
             for outro_mode in 0..3 {
                 let mut old = sample_analysis();
-                old.version = 14;
+                old.version = PREVIOUS_CACHE_VERSION;
                 old.intro_bars = 8;
                 old.outro_bars = 8;
                 old.outro_structure_bars = 8;
@@ -793,8 +795,8 @@ mod tests {
                 old.outro_structure_bars_manual = outro_mode == 2;
                 let original = serde_json::to_vec(&old).unwrap();
                 fs::write(&path, &original).unwrap();
-                let CacheLookup::Hit(stale) = load_checked(dir.path(), &hash).unwrap() else { panic!("v14 not read"); };
-                assert_eq!(stale.version, 14);
+                let CacheLookup::Hit(stale) = load_checked(dir.path(), &hash).unwrap() else { panic!("previous version not read"); };
+                assert_eq!(stale.version, PREVIOUS_CACHE_VERSION);
                 assert!(stale.needs_reanalysis);
                 assert_eq!(fs::read(&path).unwrap(), original);
                 assert!(store(dir.path(), &hash, &stale).is_err());
@@ -831,8 +833,8 @@ mod tests {
     }
 
     #[test]
-    fn v14_latest_clear_or_outro_mode_wins_during_reanalysis() {
-        let dir = TempDir::new("v14-concurrent-edit");
+    fn previous_version_latest_clear_or_outro_mode_wins_during_reanalysis() {
+        let dir = TempDir::new("previous-version-concurrent-edit");
         let source = dir.path().join("source.wav");
         fs::write(&source, b"isolated edit during reanalysis").unwrap();
         let hash = content_hash(&source).unwrap();
@@ -840,7 +842,7 @@ mod tests {
         let buffer = crate::testutil::synth_track(180.0, 16, 96, 16, 44_100);
         for edit in 0..3 {
             let mut old = sample_analysis();
-            old.version = 14;
+            old.version = PREVIOUS_CACHE_VERSION;
             old.intro_bars_manual = true;
             old.outro_bars_manual = edit == 1;
             old.outro_structure_bars_manual = edit != 1;
@@ -874,13 +876,13 @@ mod tests {
         let path = cache_path(dir.path(), &hash).unwrap();
         let buffer = crate::testutil::synth_track(180.0, 16, 96, 16, 44_100);
         let mut originals = vec![b"{broken".to_vec(), br#"{"version":14}"#.to_vec()];
-        for version in [13, 16] {
+        for version in [PREVIOUS_CACHE_VERSION - 1, CACHE_VERSION + 1] {
             let mut old = sample_analysis();
             old.version = version;
             originals.push(serde_json::to_vec(&old).unwrap());
         }
         let mut conflicting = sample_analysis();
-        conflicting.version = 14;
+        conflicting.version = PREVIOUS_CACHE_VERSION;
         conflicting.outro_bars_manual = true;
         conflicting.outro_structure_bars_manual = true;
         originals.push(serde_json::to_vec(&conflicting).unwrap());
@@ -892,7 +894,7 @@ mod tests {
             assert_eq!(fs::read(&path).unwrap(), original);
         }
         let mut previous = sample_analysis();
-        previous.version = 14;
+        previous.version = PREVIOUS_CACHE_VERSION;
         previous.intro_bars_manual = true;
         let original = serde_json::to_vec(&previous).unwrap();
         for stage in [WriteStage::DuringWrite, WriteStage::BeforeReplace] {
@@ -905,7 +907,7 @@ mod tests {
         }
         fs::write(&path, &original).unwrap();
         let mut unknown = sample_analysis();
-        unknown.version = 16;
+        unknown.version = CACHE_VERSION + 1;
         let newer = serde_json::to_vec(&unknown).unwrap();
         let newer_copy = newer.clone();
         let target = path.clone();
@@ -917,14 +919,14 @@ mod tests {
     }
 
     #[test]
-    fn v14_purge_and_failed_analysis_keep_manual_state_pending() {
-        let dir = TempDir::new("v14-purge");
+    fn previous_version_purge_and_failed_analysis_keep_manual_state_pending() {
+        let dir = TempDir::new("previous-version-purge");
         let source = dir.path().join("source.wav");
         fs::write(&source, b"isolated purge source").unwrap();
         let hash = content_hash(&source).unwrap();
         let path = cache_path(dir.path(), &hash).unwrap();
         let mut old = sample_analysis();
-        old.version = 14;
+        old.version = PREVIOUS_CACHE_VERSION;
         old.intro_bars_manual = true;
         old.outro_structure_bars_manual = true;
         let original = serde_json::to_vec(&old).unwrap();
@@ -934,7 +936,7 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), original);
         assert_eq!(purge_auto(dir.path()).unwrap().cleared, 1);
         let pending = load(dir.path(), &hash).unwrap();
-        assert_eq!(pending.version, 14);
+        assert_eq!(pending.version, PREVIOUS_CACHE_VERSION);
         assert!(pending.needs_reanalysis);
         assert!(pending.intro_bars_manual && pending.outro_structure_bars_manual);
         assert_eq!((pending.intro_bars, pending.outro_structure_bars), (8, 16));
@@ -1166,6 +1168,8 @@ mod tests {
             tail_z: 9.0,
             tail_z_ratio: 1.0,
             tail_half_ratio: 0.8,
+            head_two_thirds_ratio: 0.5,
+            tail_two_thirds_ratio: 0.5,
         });
         store(dir.path(), hash, &analysis).unwrap();
 
@@ -1206,8 +1210,8 @@ mod tests {
         let mut old = sample_analysis();
         old.version = PREVIOUS_CACHE_VERSION - 1;
         fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
-        assert!(matches!(load_checked(dir.path(), TEST_HASH).unwrap(), CacheLookup::VersionMismatch(13)));
-        assert!(set_manual_bars(dir.path(), TEST_HASH, Some(1), None).unwrap_err().to_string().contains("version 13"));
+        assert!(matches!(load_checked(dir.path(), TEST_HASH).unwrap(), CacheLookup::VersionMismatch(v) if v == PREVIOUS_CACHE_VERSION - 1));
+        assert!(set_manual_bars(dir.path(), TEST_HASH, Some(1), None).unwrap_err().to_string().contains(&format!("version {}", PREVIOUS_CACHE_VERSION - 1)));
         fs::write(&path, "{broken").unwrap();
         assert!(load_checked(dir.path(), TEST_HASH).unwrap_err().to_string().contains("corrupt cache JSON"));
         assert!(store(dir.path(), TEST_HASH, &sample_analysis()).is_err());
@@ -1219,8 +1223,8 @@ mod tests {
     }
 
     #[test]
-    fn v14_impossible_auto_both_low_cache_reanalyzes_and_persists_repaired_geometry() {
-        let dir = TempDir::new("v14-short-geometry");
+    fn previous_version_impossible_auto_both_low_cache_reanalyzes_and_persists_repaired_geometry() {
+        let dir = TempDir::new("previous-version-short-geometry");
         let buffer = crate::testutil::synth_track_with_options(crate::testutil::SynthOptions {
             bpm: 180.0, intro_bars: 16, main_bars: 58, outro_bars: 16,
             sample_rate: 44_100, intro_outro_midhigh: true,
@@ -1250,7 +1254,7 @@ mod tests {
 
     #[test]
     fn cached_derived_trigger_clips_without_changing_manual_fields_or_disk() {
-        let dir = TempDir::new("v14-protected-geometry");
+        let dir = TempDir::new("previous-version-protected-geometry");
         for (number, label) in ["intro_manual", "outro_manual", "structure_manual",
             "intro_confident", "outro_confident"].into_iter().enumerate() {
             let mut protected = sample_analysis();

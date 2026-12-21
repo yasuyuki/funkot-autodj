@@ -3,7 +3,7 @@
 //! Pipeline:
 //! 1. Take the first/last ~110 s (mono).
 //! 2. Build a kick-oriented onset envelope (low-band energy novelty).
-//! 3. Estimate BPM via a beat-period comb filter over 172–188 BPM (0.05 step),
+//! 3. Estimate BPM via a beat-period comb filter over 172–210 BPM (0.05 step),
 //!    with parabolic refinement for sub-BPM precision.
 //! 4. Anchor the first downbeat at the first strong low-band energy peak,
 //!    then refine to sample accuracy (hop quantization is not enough for DJ phase).
@@ -46,19 +46,25 @@ const SEGMENT_SECS: f64 = 110.0;
 const MIN_DURATION_SECS: f64 = 30.0;
 const BPM_MIN: f64 = 172.0;
 const BPM_MAX: f64 = 188.0;
+/// Upper end of the source-tempo grid search. Funkot released pre-accelerated
+/// for listening (193–204 BPM in the filenames seen so far) is still Funkot;
+/// stopping at [`BPM_MAX`] locked those tracks onto an unrelated period, so
+/// they failed classification and were stretched by the wrong ratio. Windows
+/// measured on already-stretched audio keep the [`BPM_MIN`]–[`BPM_MAX`]
+/// ratio around the target tempo.
+const SOURCE_BPM_MAX: f64 = 210.0;
 const BPM_SEARCH_STEP: f64 = 0.05;
 const CLASSIFY_BPM_MIN: f64 = 100.0;
-const CLASSIFY_BPM_MAX: f64 = 200.0;
+const CLASSIFY_BPM_MAX: f64 = SOURCE_BPM_MAX;
 /// How hard the low-band onsets must lock onto the grid period, in standard
 /// errors above the segment's own novelty mean (see [`comb_z`]).
 ///
 /// Tuned on 797 human labels (398 Funkot / 399 non-Funkot; 1 unlabeled
 /// excluded). Better-side z: Funkot p5 11.80, non-Funkot median 5.55; cut
-/// at 10.7. Remaining false negatives include pre-accelerated Funkot
-/// (filenames citing 193–204 BPM, etc.) whose grid lock is weak because
-/// search stays in 172–188 — lowering toward 4.7 floods false positives,
-/// so that is left as a feature limit. Confusion: 382/398 Funkot,
-/// 24/399 false positives.
+/// at 10.7. Confusion: 382/398 Funkot, 24/399 false positives, measured
+/// before the grid reached [`SOURCE_BPM_MAX`]; pre-accelerated Funkot were
+/// among the false negatives because their grid locked on an unrelated
+/// period.
 const CLASSIFY_MIN_Z: f64 = 10.7;
 /// Fraction of the best score anywhere in [`CLASSIFY_BPM_MIN`]–
 /// [`CLASSIFY_BPM_MAX`] that the grid period must still reach. Rejects tracks
@@ -75,6 +81,12 @@ const CLASSIFY_MIN_Z_RATIO: f64 = 0.65;
 /// the half-tempo veto. Danna Summer Hard at 1.52 is left as a feature
 /// limit (false negative).
 const CLASSIFY_MAX_HALF_RATIO: f64 = 1.43;
+/// Two-thirds-tempo veto: reject when the comb at 2/3 of an accelerated grid
+/// tempo (above [`BPM_MAX`]) beats the grid itself by more than this. Searching up to
+/// [`SOURCE_BPM_MAX`] lets a 128–140 BPM track lock its 3:2 alias at
+/// 192–210 BPM, where every third tooth lands on a beat; the comb at the
+/// track's own tempo then scores far above the grid.
+const CLASSIFY_MAX_TWO_THIRDS_RATIO: f64 = 1.0;
 pub(crate) const HOP: usize = 256;
 const LOWPASS_HZ: f64 = 150.0;
 const HIGHPASS_HZ: f64 = 1500.0;
@@ -1534,12 +1546,30 @@ fn bpm_to_period_hops(bpm: f64, hop: f64, sample_rate: f64) -> f64 {
     (60.0 / bpm) * sample_rate / hop
 }
 
+/// Source tempo: the nominal band unless the accelerated band
+/// ([`BPM_MAX`]–[`SOURCE_BPM_MAX`]) locks harder. The bands are compared by
+/// [`comb_z`], not by the raw comb mean `estimate_bpm_range` maximises: that
+/// mean rides higher on noise at some periods, and across one wide band it
+/// moved 130 BPM material from its 4:3 alias near 173 to its 3:2 alias near
+/// 195 although 173 locked harder.
 fn estimate_bpm(onset: &[f64], hop: usize, sample_rate: u32) -> Result<f64> {
-    estimate_bpm_range(onset, hop, sample_rate, BPM_MIN, BPM_MAX)
+    let nominal = estimate_bpm_range(onset, hop, sample_rate, BPM_MIN, BPM_MAX);
+    let Ok(accelerated) = estimate_bpm_range(onset, hop, sample_rate, BPM_MAX, SOURCE_BPM_MAX)
+    else {
+        return nominal;
+    };
+    let Ok(nominal) = nominal else {
+        return Ok(accelerated);
+    };
+    let Some((mean, sd)) = novelty_stats(onset) else {
+        return Ok(nominal);
+    };
+    let z = |bpm| comb_z(onset, bpm_to_period_hops(bpm, hop as f64, f64::from(sample_rate)), mean, sd);
+    Ok(if z(accelerated) > z(nominal) { accelerated } else { nominal })
 }
 
 /// Funkot / non-Funkot label from how hard the low-band onsets lock onto the
-/// already-estimated 172–188 BPM grid.
+/// already-estimated 172–210 BPM grid.
 ///
 /// Three tests on the normalised comb score (see [`comb_z`] for why the raw
 /// comb mean cannot be compared across periods at all):
@@ -1549,12 +1579,14 @@ fn estimate_bpm(onset: &[f64], hop: usize, sample_rate: u32) -> Result<f64> {
 ///    anywhere in [`CLASSIFY_BPM_MIN`]–[`CLASSIFY_BPM_MAX`], so a track that
 ///    locks harder at an unrelated tempo is rejected;
 /// 3. the comb one metrical level down does not beat the grid period by more
-///    than [`CLASSIFY_MAX_HALF_RATIO`] (half-tempo veto).
+///    than [`CLASSIFY_MAX_HALF_RATIO`] (half-tempo veto), nor the comb at 2/3
+///    tempo by more than [`CLASSIFY_MAX_TWO_THIRDS_RATIO`] (3:2-alias veto).
 ///
 /// Tests 1 and 2 take the better of intro/outro — Funkot tracks routinely
 /// open or close on material that carries no grid at all, and demanding both
 /// sides is what made the previous criterion reject two thirds of a
-/// known-Funkot corpus. Test 3 vetoes from either side.
+/// known-Funkot corpus. The half-tempo veto reads either side; the 3:2-alias
+/// veto reads the side with the stronger lock.
 ///
 /// This replaced "re-run the BPM argmax over 100–200 and require both sides
 /// to land in band". That criterion scored 23/69 on the old operational-test
@@ -1581,18 +1613,32 @@ fn scores_from_locks(head: &GridLock, tail: &GridLock) -> ClassifyScores {
         head_z: head.z,
         head_z_ratio: head.z_ratio,
         head_half_ratio: head.half_ratio,
+        head_two_thirds_ratio: head.two_thirds_ratio,
         tail_z: tail.z,
         tail_z_ratio: tail.z_ratio,
         tail_half_ratio: tail.half_ratio,
+        tail_two_thirds_ratio: tail.two_thirds_ratio,
     }
 }
 
 impl ClassifyScores {
-    /// Same three threshold tests as the live classifier.
+    /// The 3:2-alias test reads the side whose lock carries the verdict: an
+    /// intro or outro that barely locks says nothing about which tempo the
+    /// track is in, and would veto a track the other side identifies.
+    fn locked_two_thirds_ratio(&self) -> f64 {
+        if self.head_z >= self.tail_z {
+            self.head_two_thirds_ratio
+        } else {
+            self.tail_two_thirds_ratio
+        }
+    }
+
+    /// Same threshold tests as the live classifier.
     pub fn verdict(&self) -> bool {
         self.head_z.max(self.tail_z) >= CLASSIFY_MIN_Z
             && self.head_z_ratio.max(self.tail_z_ratio) >= CLASSIFY_MIN_Z_RATIO
             && self.head_half_ratio.max(self.tail_half_ratio) < CLASSIFY_MAX_HALF_RATIO
+            && self.locked_two_thirds_ratio() < CLASSIFY_MAX_TWO_THIRDS_RATIO
     }
 }
 
@@ -1606,6 +1652,7 @@ struct GridLock {
     z: f64,
     z_ratio: f64,
     half_ratio: f64,
+    two_thirds_ratio: f64,
 }
 
 impl GridLock {
@@ -1623,6 +1670,7 @@ impl SideLock<'_> {
                 z: 0.0,
                 z_ratio: 0.0,
                 half_ratio: f64::INFINITY,
+                two_thirds_ratio: f64::INFINITY,
             };
         };
         let period = bpm_to_period_hops(self.grid_bpm, hop_f, sr);
@@ -1644,10 +1692,18 @@ impl SideLock<'_> {
         }
 
         let half = comb_z(self.novelty, period * 2.0, mean, sd);
+        // Only an accelerated grid can be a 3:2 alias the nominal search
+        // never reached; real Funkot inside the nominal band scores up to ~2.
+        let two_thirds = if self.grid_bpm > BPM_MAX {
+            comb_z(self.novelty, period * 1.5, mean, sd)
+        } else {
+            0.0
+        };
         GridLock {
             z,
             z_ratio: if z_best > 0.0 { z / z_best } else { 0.0 },
             half_ratio: if z > 0.0 { half / z } else { f64::INFINITY },
+            two_thirds_ratio: if z > 0.0 { two_thirds / z } else { f64::INFINITY },
         }
     }
 }
@@ -1685,6 +1741,7 @@ pub struct SideProbe {
     pub z: f64,
     pub z_ratio: f64,
     pub half_ratio: f64,
+    pub two_thirds_ratio: f64,
 }
 
 /// Both sides of one track, plus the verdict the classifier reaches.
@@ -1710,12 +1767,14 @@ pub fn probe_from_cached(analysis: &TrackAnalysis) -> Option<ClassifyProbe> {
             z: scores.head_z,
             z_ratio: scores.head_z_ratio,
             half_ratio: scores.head_half_ratio,
+            two_thirds_ratio: scores.head_two_thirds_ratio,
         },
         tail: SideProbe {
             grid_bpm: Some(analysis.outro_bpm),
             z: scores.tail_z,
             z_ratio: scores.tail_z_ratio,
             half_ratio: scores.tail_half_ratio,
+            two_thirds_ratio: scores.tail_two_thirds_ratio,
         },
     })
 }
@@ -1764,6 +1823,7 @@ impl SideProbe {
             z: m.z,
             z_ratio: m.z_ratio,
             half_ratio: m.half_ratio,
+            two_thirds_ratio: m.two_thirds_ratio,
         }
     }
 }
@@ -1918,6 +1978,8 @@ mod probe_from_cached_tests {
             tail_z: 11.0,
             tail_z_ratio: 0.95,
             tail_half_ratio: 0.7,
+            head_two_thirds_ratio: 0.5,
+            tail_two_thirds_ratio: 0.5,
         }
     }
 
@@ -1975,6 +2037,8 @@ mod probe_from_cached_tests {
             tail_z: 9.0,
             tail_z_ratio: 1.0,
             tail_half_ratio: 0.8,
+            head_two_thirds_ratio: 0.5,
+            tail_two_thirds_ratio: 0.5,
         };
         let mut a = analysis_with(Some(weak));
         a.is_funkot = true;

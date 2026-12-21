@@ -213,6 +213,19 @@ fn bpm_178_intro32_outro8_keeps_sides() {
 }
 
 #[test]
+fn pre_accelerated_funkot_keeps_its_source_tempo_and_verdict() {
+    let sr = 44_100;
+    for bpm in [193.0, 198.0, 204.0] {
+        let buf = synth_track(bpm, 16, 32, 16, sr);
+        let a = analyze(&buf, "accelerated.wav").expect("analyze");
+
+        assert!((a.intro_bpm - bpm).abs() < 0.3, "{bpm}: intro_bpm {}", a.intro_bpm);
+        assert!((a.outro_bpm - bpm).abs() < 0.3, "{bpm}: outro_bpm {}", a.outro_bpm);
+        assert!(a.is_funkot, "{bpm} BPM synth should classify as Funkot");
+    }
+}
+
+#[test]
 fn long_track_64_bar_sections() {
     let sr = 44_100;
     let bpm = 181.0;
