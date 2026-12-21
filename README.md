@@ -138,10 +138,10 @@ If both sides are high-confidence, `intro < outro` is kept as-is (for short-intr
 only the low-confidence side is corrected conservatively as before).
 When changing only `outro_bars`, also update `outro_start` to
 `total_frames − outro_bars × bar_len` (it is not recomputed on load).
-Caches use a version number (currently v17). Readable v16 entries are reanalyzed under the new
+Caches use a version number (currently v16). Readable v15 entries are reanalyzed under the new
 tempo search. Manual intro, trigger and structure values survive conversion,
 including manual 8-bar values and explicit clears. Only successful reanalysis
-writes v17. Older or unknown versions, corrupt entries and conflicting manual
+writes v16. Older or unknown versions, corrupt entries and conflicting manual
 outro modes report an error and preserve the original. Failed writes also
 preserve the previous entry.
 
