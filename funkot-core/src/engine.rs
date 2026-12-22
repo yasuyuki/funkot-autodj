@@ -3504,6 +3504,11 @@ pub trait TrackSource: Send {
     /// surfaced verbatim in [`EngineEvent::TrackStarted`] / [`PreparedTrack`].
     /// `None` ends the playlist.
     fn next(&mut self) -> Option<(usize, PathBuf)>;
+
+    /// Transfer PCM decoded during admission only with the selected occurrence.
+    fn next_with_audio(&mut self) -> Option<(usize, PathBuf, Option<decode::AudioBuffer>)> {
+        self.next().map(|(index, path)| (index, path, None))
+    }
 }
 
 struct PlaylistSource {
@@ -3581,7 +3586,7 @@ fn loader_main_mode(
             return;
         }
 
-        let (idx, path) = match source.next() {
+        let (idx, path, decoded) = match source.next_with_audio() {
             Some(v) => v,
             None => {
                 let _ = send_msg(&tx, LoaderMsg::Exhausted, &shutdown);
@@ -3592,11 +3597,11 @@ fn loader_main_mode(
         let is_first = first_live;
         first_live = false;
         if is_first && head_secs.is_none() {
-            if !prepare_first_live(&options, &path, idx, &tx, &shutdown) {
+            if !prepare_first_live(&options, &path, idx, &tx, &shutdown, decoded) {
                 return;
             }
         } else {
-            match prepare_one_with_shutdown(&options, &path, idx, head_secs, &shutdown) {
+            match prepare_one_with_shutdown(&options, &path, idx, head_secs, &shutdown, decoded) {
                 Ok(track) => {
                     if !send_msg(&tx, LoaderMsg::Ready(track, None), &shutdown) {
                         return;
@@ -3655,10 +3660,11 @@ fn prepare_one_with_shutdown(
     index: usize,
     head_secs: Option<f64>,
     shutdown: &AtomicBool,
+    decoded: Option<decode::AudioBuffer>,
 ) -> Result<PreparedTrack> {
     match head_secs {
-        Some(secs) => prepare_track_head_only_with_shutdown(options, path, index, secs, Some(shutdown)),
-        None => prepare_track_with_shutdown(options, path, index, Some(shutdown)),
+        Some(secs) => prepare_track_head_only_with_shutdown(options, path, index, secs, Some(shutdown), decoded),
+        None => prepare_track_with_shutdown(options, path, index, Some(shutdown), decoded),
     }
 }
 
@@ -3671,7 +3677,7 @@ pub fn prepare_track_head_only(
     index: usize,
     head_secs: f64,
 ) -> Result<PreparedTrack> {
-    prepare_track_head_only_with_shutdown(options, path, index, head_secs, None)
+    prepare_track_head_only_with_shutdown(options, path, index, head_secs, None, None)
 }
 
 fn prepare_track_head_only_with_shutdown(
@@ -3680,6 +3686,7 @@ fn prepare_track_head_only_with_shutdown(
     index: usize,
     head_secs: f64,
     shutdown: Option<&AtomicBool>,
+    decoded: Option<decode::AudioBuffer>,
 ) -> Result<PreparedTrack> {
     let cached = cache::content_hash(path)
         .ok()
@@ -3692,7 +3699,18 @@ fn prepare_track_head_only_with_shutdown(
         }
         _ => Some(decode::DecodeLimit::Secs(head_secs)),
     };
-    let buffer = decode::decode_file_bounded(path, limit, shutdown)?;
+    let buffer = match decoded {
+        Some(mut buffer) => {
+            let frames = match limit {
+                Some(decode::DecodeLimit::Frames(n)) => n,
+                _ => (head_secs * f64::from(buffer.sample_rate)).round() as u64,
+            };
+            buffer.frames = buffer.frames.min(frames.max(1));
+            buffer.samples.truncate(buffer.frames as usize * 2);
+            buffer
+        }
+        None => decode::decode_file_bounded(path, limit, shutdown)?,
+    };
     if shutdown.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
         return Err(Error::Engine("cancelled".into()));
     }
@@ -3771,8 +3789,35 @@ fn prepare_first_live(
     index: usize,
     tx: &SyncSender<LoaderMsg>,
     shutdown: &AtomicBool,
+    decoded: Option<decode::AudioBuffer>,
 ) -> bool {
-    let buffer = match decode::decode_file_bounded(path, None, Some(shutdown)) {
+    let capture_provenance = options.capture_first_live_provenance;
+    let mut preview_prepared_sha256 = None;
+    let mut early = None;
+    let mut publish = |head: decode::AudioBuffer, whole: Option<&decode::AudioBuffer>| {
+        let (analysis, provisional) = cache::get_cached_or_provisional(path, &options.cache_dir, whole.unwrap_or(&head))?;
+        let initial = FirstLivePreparation::from_analysis(&analysis);
+        let started = std::time::Instant::now();
+        let preview = finish_prepare(options, path, index, head, &initial, true, false)?;
+        let prepare_secs = started.elapsed().as_secs_f64();
+        let output_secs = preview.frames as f64 / f64::from(options.output_sample_rate);
+        if capture_provenance {
+            preview_prepared_sha256 = Some(hash_track(&preview));
+        }
+        let pcm = Arc::downgrade(&preview.samples);
+        if !send_msg(tx, LoaderMsg::Ready(preview, None), shutdown) {
+            return Err(Error::Engine("cancelled".into()));
+        }
+        early = Some((analysis, provisional, pcm, prepare_secs, output_secs));
+        Ok(())
+    };
+    let decoded_in_advance = decoded.is_some();
+    let result = match decoded {
+        Some(buffer) => Ok(buffer),
+        None if capture_provenance => decode::decode_file_bounded(path, None, Some(shutdown)),
+        None => decode::decode_with_head(path, shutdown, FIRST_LIVE_HEAD_SECS, &mut |head| publish(head, None)),
+    };
+    let buffer = match result {
         Ok(b) => b,
         Err(e) => {
             if shutdown.load(Ordering::SeqCst) {
@@ -3784,7 +3829,10 @@ fn prepare_first_live(
                     index,
                     path: path.to_path_buf(),
                     message: e.to_string(),
-                    attempt: FailedAttempt::BeforeReady,
+                    attempt: match early {
+                        Some((_, _, pcm, _, _)) => FailedAttempt::AfterPreview(vec![pcm]),
+                        None => FailedAttempt::BeforeReady,
+                    },
                 },
                 shutdown,
             );
@@ -3793,98 +3841,69 @@ fn prepare_first_live(
     if shutdown.load(Ordering::SeqCst) {
         return false;
     }
-    let capture_provenance = options.capture_first_live_provenance;
     let decoded_input_sha256 = capture_provenance.then(|| hash_audio(&buffer));
     let input_sample_rate = buffer.sample_rate;
     let input_frames = buffer.frames;
-
-    let (analysis, used_provisional) =
-        match cache::get_cached_or_provisional(path, &options.cache_dir, &buffer) {
-            Ok(v) => v,
-            Err(e) => {
-                return send_msg(
-                    tx,
-                    LoaderMsg::Failed {
-                        index,
-                        path: path.to_path_buf(),
-                        message: e.to_string(),
-                        attempt: FailedAttempt::BeforeReady,
-                    },
-                    shutdown,
-                );
-            }
-        };
-    let initial_analysis = FirstLivePreparation::from_analysis(&analysis);
-
     let head_frames = ((FIRST_LIVE_HEAD_SECS * f64::from(buffer.sample_rate)).round() as u64)
         .min(buffer.frames)
         .max(1);
     let has_preview = head_frames < buffer.frames;
-    let mut preview_prepared_sha256 = None;
-    let mut post_preview_failure = None;
-    if has_preview {
+    if has_preview && (capture_provenance || decoded_in_advance) {
         let head = decode::AudioBuffer {
             sample_rate: buffer.sample_rate,
             frames: head_frames,
             samples: buffer.samples[..head_frames as usize * 2].to_vec(),
         };
-        let started = std::time::Instant::now();
-        match finish_prepare(options, path, index, head, &initial_analysis, true, false) {
-            Ok(preview) => {
-                let prepare_secs = started.elapsed().as_secs_f64();
-                let output_secs = preview.frames as f64 / f64::from(options.output_sample_rate);
-                if capture_provenance {
-                    preview_prepared_sha256 = Some(hash_track(&preview));
-                }
-                let preview_pcm = Arc::downgrade(&preview.samples);
-                let failed_attempt = FailedAttempt::AfterPreview(vec![preview_pcm.clone()]);
-                if !send_msg(tx, LoaderMsg::Ready(preview, None), shutdown) {
-                    return false;
-                }
-                post_preview_failure = Some(failed_attempt);
-                // A recorded replay regenerates exactly the preview and the full track, so a
-                // capture keeps those two stages.
-                let bridge_frames = (!capture_provenance)
-                    .then(|| first_live_bridge_frames(head_frames, buffer.frames, output_secs, prepare_secs))
-                    .flatten();
-                if let Some(bridge_frames) = bridge_frames {
-                    if shutdown.load(Ordering::SeqCst) {
-                        return false;
-                    }
-                    let bridge = decode::AudioBuffer {
-                        sample_rate: buffer.sample_rate,
-                        frames: bridge_frames,
-                        samples: buffer.samples[..bridge_frames as usize * 2].to_vec(),
-                    };
-                    match finish_prepare(options, path, index, bridge, &initial_analysis, true, false) {
-                        Ok(bridge) => {
-                            let bridge_attempt = FailedAttempt::AfterPreview(vec![
-                                preview_pcm.clone(),
-                                Arc::downgrade(&bridge.samples),
-                            ]);
-                            if !send_msg(tx, LoaderMsg::Upgrade(bridge, None), shutdown) {
-                                return false;
-                            }
-                            post_preview_failure = Some(bridge_attempt);
-                        }
-                        Err(e) => warn!("first-live bridge for '{}' failed: {e}", path.display()),
-                    }
-                }
-            }
-            Err(e) => {
-                return send_msg(
-                    tx,
-                    LoaderMsg::Failed {
-                        index,
-                        path: path.to_path_buf(),
-                        message: e.to_string(),
-                        attempt: FailedAttempt::BeforeReady,
-                    },
-                    shutdown,
-                );
-            }
+        if let Err(e) = publish(head, Some(&buffer)) {
+            return send_msg(tx, LoaderMsg::Failed {
+                index, path: path.to_path_buf(), message: e.to_string(),
+                attempt: FailedAttempt::BeforeReady,
+            }, shutdown);
         }
     }
+    let mut post_preview_failure = None;
+    let (analysis, used_provisional) = if let Some((analysis, provisional, preview_pcm, prepare_secs, output_secs)) = early {
+        let initial_analysis = FirstLivePreparation::from_analysis(&analysis);
+        post_preview_failure = Some(FailedAttempt::AfterPreview(vec![preview_pcm.clone()]));
+        // A recorded replay regenerates exactly the preview and the full track, so a
+        // capture keeps those two stages.
+        let bridge_frames = (!capture_provenance)
+            .then(|| first_live_bridge_frames(head_frames, buffer.frames, output_secs, prepare_secs))
+            .flatten();
+        if let Some(bridge_frames) = bridge_frames {
+            if shutdown.load(Ordering::SeqCst) {
+                return false;
+            }
+            let bridge = decode::AudioBuffer {
+                sample_rate: buffer.sample_rate,
+                frames: bridge_frames,
+                samples: buffer.samples[..bridge_frames as usize * 2].to_vec(),
+            };
+            match finish_prepare(options, path, index, bridge, &initial_analysis, true, false) {
+                Ok(bridge) => {
+                    let bridge_attempt = FailedAttempt::AfterPreview(vec![
+                        preview_pcm.clone(),
+                        Arc::downgrade(&bridge.samples),
+                    ]);
+                    if !send_msg(tx, LoaderMsg::Upgrade(bridge, None), shutdown) {
+                        return false;
+                    }
+                    post_preview_failure = Some(bridge_attempt);
+                }
+                Err(e) => warn!("first-live bridge for '{}' failed: {e}", path.display()),
+            }
+        }
+        (analysis, provisional)
+    } else {
+        match cache::get_cached_or_provisional(path, &options.cache_dir, &buffer) {
+            Ok(value) => value,
+            Err(e) => return send_msg(tx, LoaderMsg::Failed {
+                index, path: path.to_path_buf(), message: e.to_string(),
+                attempt: FailedAttempt::BeforeReady,
+            }, shutdown),
+        }
+    };
+    let initial_analysis = FirstLivePreparation::from_analysis(&analysis);
 
     if shutdown.load(Ordering::SeqCst) {
         return false;
@@ -4100,7 +4119,7 @@ pub fn prepare_track(
     path: &std::path::Path,
     index: usize,
 ) -> Result<PreparedTrack> {
-    prepare_track_with_shutdown(options, path, index, None)
+    prepare_track_with_shutdown(options, path, index, None, None)
 }
 
 fn prepare_track_with_shutdown(
@@ -4108,8 +4127,12 @@ fn prepare_track_with_shutdown(
     path: &std::path::Path,
     index: usize,
     shutdown: Option<&AtomicBool>,
+    decoded: Option<decode::AudioBuffer>,
 ) -> Result<PreparedTrack> {
-    let buffer = decode::decode_file_bounded(path, None, shutdown)?;
+    let buffer = match decoded {
+        Some(buffer) => buffer,
+        None => decode::decode_file_bounded(path, None, shutdown)?,
+    };
     if shutdown.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
         return Err(Error::Engine("cancelled".into()));
     }
@@ -5934,6 +5957,24 @@ mod tests {
     }
 
     #[test]
+    fn admitted_pcm_supplies_both_preview_and_full_without_reopening_a_decoder() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("admitted.wav");
+        std::fs::write(&path, b"identity only, not decodable").unwrap();
+        let pcm = crate::testutil::synth_track(180.0, 8, 8, 8, 8_000);
+        let options = EngineOptions {
+            output_sample_rate: 8_000,
+            cache_dir: dir.path().join("cache"),
+            ..Default::default()
+        };
+        cache::fill_missing(&path, &options.cache_dir, &pcm).unwrap();
+        let (tx, rx) = mpsc::sync_channel(3);
+        assert!(prepare_first_live(&options, &path, 0, &tx, &AtomicBool::new(false), Some(pcm)));
+        assert!(matches!(rx.try_recv(), Ok(LoaderMsg::Ready(track, _)) if track.preview));
+        assert!(matches!(rx.try_iter().last(), Some(LoaderMsg::Upgrade(track, _)) if !track.preview));
+    }
+
+    #[test]
     fn prepare_first_live_reports_preview_permit_transfer_only_after_ready() {
         for (name, bars, transferred) in [("before-ready", 1, false), ("after-preview", 8, true)] {
             let directory = tempfile::tempdir().unwrap();
@@ -5950,7 +5991,7 @@ mod tests {
                 ..EngineOptions::default()
             };
             let (sender, receiver) = mpsc::sync_channel(2);
-            assert!(prepare_first_live(&options, &path, 0, &sender, &AtomicBool::new(false)));
+            assert!(prepare_first_live(&options, &path, 0, &sender, &AtomicBool::new(false), None));
 
             let messages: Vec<_> = receiver.try_iter().collect();
             match (transferred, messages.as_slice()) {
@@ -5994,7 +6035,7 @@ mod tests {
                 cache::store(&options.cache_dir, &cache::content_hash(&path).unwrap(), &labels).unwrap();
             }
             let (sender, receiver) = mpsc::sync_channel(2);
-            assert!(prepare_first_live(&options, &path, 0, &sender, &AtomicBool::new(false)));
+            assert!(prepare_first_live(&options, &path, 0, &sender, &AtomicBool::new(false), None));
             let (initial, full, provenance) = match receiver.try_recv().unwrap() {
                 LoaderMsg::Ready(initial, Some(provenance)) => (initial, None, provenance),
                 LoaderMsg::Ready(initial, None) => match receiver.try_recv().unwrap() {
@@ -7020,7 +7061,7 @@ mod tests {
         let shutdown = AtomicBool::new(false);
         let path_bg = path.clone();
         let opts = options.clone();
-        let handle = thread::spawn(move || prepare_first_live(&opts, &path_bg, 0, &tx, &shutdown));
+        let handle = thread::spawn(move || prepare_first_live(&opts, &path_bg, 0, &tx, &shutdown, None));
 
         let mut preview = false;
         let mut upgrade_outro = None;
@@ -7998,7 +8039,7 @@ mod natural_handoff_tests {
         };
         let (tx, rx) = mpsc::sync_channel(4);
         let shutdown = AtomicBool::new(false);
-        assert!(prepare_first_live(&opts, &wav, 0, &tx, &shutdown));
+        assert!(prepare_first_live(&opts, &wav, 0, &tx, &shutdown, None));
         let mut preview = None;
         let mut full = None;
         while let Ok(msg) = rx.try_recv() {

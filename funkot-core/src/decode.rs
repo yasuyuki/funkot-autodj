@@ -137,10 +137,13 @@ pub(crate) enum DecodeLimit {
     Secs(f64),
 }
 
+type HeadCallback<'a> = Option<(f64, &'a mut dyn FnMut(AudioBuffer) -> Result<()>)>;
+
 fn decode_native(
     path: &Path,
     limit: Option<DecodeLimit>,
     cancelled: &dyn Fn() -> bool,
+    head: &mut HeadCallback<'_>,
 ) -> Result<AudioBuffer> {
     if cancelled() {
         return Err(Error::Engine("cancelled".into()));
@@ -270,6 +273,17 @@ fn decode_native(
 
                 audio_buf.copy_to_vec_interleaved(&mut packet_buf);
                 append_as_stereo(&mut samples, &packet_buf, channels);
+                if let Some((seconds, _)) = head {
+                    let frames = (*seconds * f64::from(rate)).round() as usize;
+                    if samples.len() / 2 > frames {
+                        let (_, publish) = head.take().unwrap();
+                        publish(AudioBuffer {
+                            sample_rate: rate,
+                            frames: frames as u64,
+                            samples: samples[..2 * frames].to_vec(),
+                        })?;
+                    }
+                }
             }
             Err(SymphoniaError::DecodeError(_)) | Err(SymphoniaError::IoError(_)) => continue,
             Err(SymphoniaError::ResetRequired) => break,
@@ -312,22 +326,32 @@ pub(crate) fn decode_file_bounded(
 ) -> Result<AudioBuffer> {
     decode_or_convert(path, limit, &|| {
         shutdown.is_some_and(|flag| flag.load(Ordering::SeqCst))
-    })
+    }, &mut None)
+}
+
+pub(crate) fn decode_with_head(
+    path: &Path,
+    shutdown: &AtomicBool,
+    seconds: f64,
+    publish: &mut dyn FnMut(AudioBuffer) -> Result<()>,
+) -> Result<AudioBuffer> {
+    decode_or_convert(path, None, &|| shutdown.load(Ordering::SeqCst), &mut Some((seconds, publish)))
 }
 
 fn decode_or_convert(
     path: &Path,
     limit: Option<DecodeLimit>,
     cancelled: &dyn Fn() -> bool,
+    head: &mut HeadCallback<'_>,
 ) -> Result<AudioBuffer> {
     #[cfg(any(test, feature = "testutil"))]
     DECODE_FILE_CALLS.fetch_add(1, Ordering::SeqCst);
 
-    match decode_native(path, limit, cancelled) {
+    match decode_native(path, limit, cancelled, head) {
         Err(Error::UnsupportedFormat(why)) => {
             let converted = crate::convert::to_flac_cached(path)
                 .map_err(|e| with_native_failure_context(e, &why))?;
-            decode_native(&converted, limit, cancelled).map_err(|e| {
+            decode_native(&converted, limit, cancelled, head).map_err(|e| {
                 Error::Decode(format!(
                     "'{}': native decode failed ({why}); ffmpeg conversion to '{}' \
                      succeeded but decoding the converted file also failed: {e}",
@@ -371,7 +395,7 @@ pub fn decode_file_unless(
     let decoded = decode_or_convert(path, None, &|| {
         gave_up.set(gave_up.get() || cancelled());
         gave_up.get()
-    });
+    }, &mut None);
     if gave_up.get() {
         return Ok(None);
     }
@@ -554,6 +578,28 @@ mod tests {
             extension_lower(Path::new("Track.M4A")).as_deref(),
             Some("m4a")
         );
+    }
+
+    #[test]
+    fn head_is_published_once_before_eof_and_the_pcm_is_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("head.wav");
+        let buf = crate::testutil::synth_track(180.0, 2, 2, 2, SAMPLE_RATE);
+        crate::testutil::write_wav_file(File::create(&path).unwrap(), &buf).unwrap();
+        let expected = decode_file(&path).unwrap();
+        let shutdown = AtomicBool::new(false);
+        let mut heads = Vec::new();
+        let full = decode_with_head(&path, &shutdown, 0.5, &mut |head| {
+            heads.push(head);
+            Ok(())
+        }).unwrap();
+        assert_eq!(heads.len(), 1);
+        assert_eq!(heads[0].samples, expected.samples[..SAMPLE_RATE as usize]);
+        assert_eq!(full.samples, expected.samples);
+        assert!(decode_with_head(&path, &shutdown, 0.5, &mut |_| {
+            shutdown.store(true, Ordering::SeqCst);
+            Ok(())
+        }).is_err());
     }
 
     #[test]
