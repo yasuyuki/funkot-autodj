@@ -3811,11 +3811,15 @@ fn prepare_first_live(
         early = Some((analysis, provisional, pcm, prepare_secs, output_secs));
         Ok(())
     };
-    let decoded_in_advance = decoded.is_some();
+    let mut published = false;
     let result = match decoded {
         Some(buffer) => Ok(buffer),
         None if capture_provenance => decode::decode_file_bounded(path, None, Some(shutdown)),
-        None => decode::decode_with_head(path, shutdown, FIRST_LIVE_HEAD_SECS, &mut |head| publish(head, None)),
+        None => decode::decode_with_head(path, shutdown, FIRST_LIVE_HEAD_SECS, &mut |head| {
+            publish(head, None)?;
+            published = true;
+            Ok(())
+        }),
     };
     let buffer = match result {
         Ok(b) => b,
@@ -3848,7 +3852,7 @@ fn prepare_first_live(
         .min(buffer.frames)
         .max(1);
     let has_preview = head_frames < buffer.frames;
-    if has_preview && (capture_provenance || decoded_in_advance) {
+    if has_preview && !published {
         let head = decode::AudioBuffer {
             sample_rate: buffer.sample_rate,
             frames: head_frames,

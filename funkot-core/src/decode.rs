@@ -218,6 +218,17 @@ fn decode_native(
         if cancelled() {
             return Err(Error::Engine("cancelled".into()));
         }
+        if let (Some((seconds, _)), Some(rate)) = (head.as_ref(), sample_rate) {
+            let frames = (*seconds * f64::from(rate)).round() as usize;
+            if samples.len() / 2 > frames {
+                let (_, publish) = head.take().unwrap();
+                publish(AudioBuffer {
+                    sample_rate: rate,
+                    frames: frames as u64,
+                    samples: samples[..2 * frames].to_vec(),
+                })?;
+            }
+        }
         if max_frames.is_some_and(|m| (samples.len() / 2) as u64 >= m) {
             break;
         }
@@ -273,17 +284,6 @@ fn decode_native(
 
                 audio_buf.copy_to_vec_interleaved(&mut packet_buf);
                 append_as_stereo(&mut samples, &packet_buf, channels);
-                if let Some((seconds, _)) = head {
-                    let frames = (*seconds * f64::from(rate)).round() as usize;
-                    if samples.len() / 2 > frames {
-                        let (_, publish) = head.take().unwrap();
-                        publish(AudioBuffer {
-                            sample_rate: rate,
-                            frames: frames as u64,
-                            samples: samples[..2 * frames].to_vec(),
-                        })?;
-                    }
-                }
             }
             Err(SymphoniaError::DecodeError(_)) | Err(SymphoniaError::IoError(_)) => continue,
             Err(SymphoniaError::ResetRequired) => break,
