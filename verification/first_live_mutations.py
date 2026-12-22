@@ -39,7 +39,7 @@ ENGINE_MUTATION_EDITS = {
                              "_rx: std::mem::replace(&mut self.loader_rx, rx)",
                              "_rx: rx"),),
     "first_live_producer": (("funkot-core/src/engine.rs",
-                             "post_preview_failure = Some(failed_attempt);",
+                             "post_preview_failure = Some(FailedAttempt::AfterPreview(vec![preview_pcm.clone()]));",
                              "post_preview_failure = None;"),),
     "first_live_outro_wait": (("funkot-core/src/engine.rs",
                                "if active.track.awaits_upgrade() || active.playhead < active.track.outro_start_out {",
