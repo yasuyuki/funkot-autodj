@@ -10,6 +10,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::{Error, Result};
 
@@ -71,13 +72,16 @@ pub fn to_flac_cached(source: &Path) -> Result<PathBuf> {
         ))
     })?;
 
+    // Two threads can convert the same content at once.
+    static CONVERSIONS: AtomicU64 = AtomicU64::new(0);
     let tmp = dir.join(format!(
-        "{}.flac.tmp{}",
+        "{}.flac.tmp{}-{}",
         target
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("convert"),
-        std::process::id()
+        std::process::id(),
+        CONVERSIONS.fetch_add(1, Ordering::Relaxed)
     ));
     let _ = std::fs::remove_file(&tmp);
 

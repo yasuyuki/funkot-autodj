@@ -2061,6 +2061,7 @@ mod probe_from_cached_tests {
 }
 
 fn best_comb_score(onset: &[f64], period: f64) -> f64 {
+    const PHASES: usize = 32;
     let len = onset.len();
     if period < 1.0 || len == 0 {
         return 0.0;
@@ -2068,31 +2069,43 @@ fn best_comb_score(onset: &[f64], period: f64) -> f64 {
     let len_f = len as f64;
     let last_f = (len - 1) as f64;
     let last_val = onset[len - 1];
-    let n_phases = 32;
+
+    // Every phase has at least the teeth of the last one.
+    let mut common = 0u32;
+    let mut t = period * ((PHASES - 1) as f64 / PHASES as f64);
+    while t < last_f {
+        common += 1;
+        t += period;
+    }
+
     let mut best = f64::NEG_INFINITY;
-    for p in 0..n_phases {
-        let phase = period * (p as f64 / f64::from(n_phases));
-        let mut sum = 0.0f64;
-        let mut count = 0u32;
-        let mut t = phase;
-        while t < last_f {
-            let i0 = t as usize;
-            let frac = t - i0 as f64;
-            sum += onset[i0] * (1.0 - frac) + onset[i0 + 1] * frac;
-            count += 1;
-            t += period;
+    for group in 0..PHASES / 4 {
+        let mut t: [f64; 4] =
+            std::array::from_fn(|p| period * ((group * 4 + p) as f64 / PHASES as f64));
+        let mut sum = [0.0f64; 4];
+        // Four phases advance together so their additions do not wait on each
+        // other. Each still adds its own teeth in order, which fixes the rounding.
+        for _ in 0..common {
+            for (t, sum) in t.iter_mut().zip(&mut sum) {
+                let i0 = *t as i32;
+                let pair = &onset[i0 as usize..][..2];
+                let frac = *t - f64::from(i0);
+                *sum += pair[0] * (1.0 - frac) + pair[1] * frac;
+                *t += period;
+            }
         }
-        while t < len_f {
-            let i0 = t as usize;
-            let frac = t - i0 as f64;
-            sum += last_val * (1.0 - frac) + last_val * frac;
-            count += 1;
-            t += period;
-        }
-        if count > 0 {
-            let mean = sum / f64::from(count);
-            if mean > best {
-                best = mean;
+        for (mut t, mut sum) in t.into_iter().zip(sum) {
+            let mut count = common;
+            while t < len_f {
+                let i0 = t as usize;
+                let frac = t - i0 as f64;
+                let next = onset.get(i0 + 1).copied().unwrap_or(last_val);
+                sum += onset[i0] * (1.0 - frac) + next * frac;
+                count += 1;
+                t += period;
+            }
+            if count > 0 {
+                best = best.max(sum / f64::from(count));
             }
         }
     }

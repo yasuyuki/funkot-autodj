@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(any(test, feature = "testutil"))]
 use std::sync::atomic::AtomicU64;
 
+use symphonia::core::codecs::audio::well_known::CODEC_ID_ALAC;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::{Hint, ProbeableFormat};
@@ -139,9 +140,9 @@ pub(crate) enum DecodeLimit {
 fn decode_native(
     path: &Path,
     limit: Option<DecodeLimit>,
-    shutdown: Option<&AtomicBool>,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<AudioBuffer> {
-    if shutdown.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+    if cancelled() {
         return Err(Error::Engine("cancelled".into()));
     }
     let file = File::open(path)?;
@@ -195,6 +196,11 @@ fn decode_native(
             ))
         })?;
 
+    let mut fast_alac = match (audio_params.codec, &audio_params.extra_data) {
+        (CODEC_ID_ALAC, Some(cookie)) => crate::alac::PacketDecoder::new(cookie),
+        _ => None,
+    };
+
     let capacity_frames = match (track.num_frames, max_frames) {
         (Some(n), Some(m)) => n.min(m),
         (Some(n), None) => n,
@@ -206,7 +212,7 @@ fn decode_native(
     let mut packet_buf = Vec::new();
 
     loop {
-        if shutdown.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+        if cancelled() {
             return Err(Error::Engine("cancelled".into()));
         }
         if max_frames.is_some_and(|m| (samples.len() / 2) as u64 >= m) {
@@ -231,6 +237,12 @@ fn decode_native(
 
         if packet.track_id != track_id {
             continue;
+        }
+
+        if let (Some(fast), Some(_)) = (&mut fast_alac, sample_rate) {
+            if fast.decode(&packet.data, &mut samples).is_some() {
+                continue;
+            }
         }
 
         match decoder.decode(&packet) {
@@ -298,14 +310,24 @@ pub(crate) fn decode_file_bounded(
     limit: Option<DecodeLimit>,
     shutdown: Option<&AtomicBool>,
 ) -> Result<AudioBuffer> {
+    decode_or_convert(path, limit, &|| {
+        shutdown.is_some_and(|flag| flag.load(Ordering::SeqCst))
+    })
+}
+
+fn decode_or_convert(
+    path: &Path,
+    limit: Option<DecodeLimit>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<AudioBuffer> {
     #[cfg(any(test, feature = "testutil"))]
     DECODE_FILE_CALLS.fetch_add(1, Ordering::SeqCst);
 
-    match decode_native(path, limit, shutdown) {
+    match decode_native(path, limit, cancelled) {
         Err(Error::UnsupportedFormat(why)) => {
             let converted = crate::convert::to_flac_cached(path)
                 .map_err(|e| with_native_failure_context(e, &why))?;
-            decode_native(&converted, limit, shutdown).map_err(|e| {
+            decode_native(&converted, limit, cancelled).map_err(|e| {
                 Error::Decode(format!(
                     "'{}': native decode failed ({why}); ffmpeg conversion to '{}' \
                      succeeded but decoding the converted file also failed: {e}",
@@ -333,6 +355,27 @@ pub(crate) fn decode_file_bounded(
 /// [`Error::UnsupportedFormat`].
 pub fn decode_file(path: &Path) -> Result<AudioBuffer> {
     decode_file_bounded(path, None, None)
+}
+
+/// [`decode_file`] that gives up as soon as `cancelled` returns `true`, with
+/// `Ok(None)`.
+///
+/// `cancelled` is asked before the file is opened and before each packet, so
+/// a background decode can hand the CPU and the disk back within milliseconds.
+/// An ffmpeg conversion that already started runs to its end.
+pub fn decode_file_unless(
+    path: &Path,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<AudioBuffer>> {
+    let gave_up = std::cell::Cell::new(false);
+    let decoded = decode_or_convert(path, None, &|| {
+        gave_up.set(gave_up.get() || cancelled());
+        gave_up.get()
+    });
+    if gave_up.get() {
+        return Ok(None);
+    }
+    decoded.map(Some)
 }
 
 fn with_native_failure_context(e: Error, native_why: &str) -> Error {
@@ -530,5 +573,27 @@ mod tests {
         let shutdown = AtomicBool::new(true);
         let err = decode_file_bounded(&path, None, Some(&shutdown)).unwrap_err();
         assert!(matches!(err, Error::Engine(_)));
+    }
+
+    #[test]
+    fn decode_file_unless_stops_midway_and_otherwise_matches_decode_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("unless.wav");
+        let buf = crate::testutil::synth_track(180.0, 2, 2, 2, SAMPLE_RATE);
+        crate::testutil::write_wav_file(File::create(&path).unwrap(), &buf).unwrap();
+
+        let whole = decode_file_unless(&path, &|| false).unwrap().unwrap();
+        assert_eq!(whole.samples, decode_file(&path).unwrap().samples);
+
+        let asked = std::cell::Cell::new(0);
+        let stopped = decode_file_unless(&path, &|| {
+            asked.set(asked.get() + 1);
+            asked.get() == 4
+        });
+        assert!(stopped.unwrap().is_none());
+        assert_eq!(asked.get(), 4, "nothing is decoded after the request to stop");
+
+        let missing = dir.path().join("missing.wav");
+        assert!(decode_file_unless(&missing, &|| false).is_err());
     }
 }

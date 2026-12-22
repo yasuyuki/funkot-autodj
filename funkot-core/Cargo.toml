@@ -2,7 +2,7 @@
 name = "funkot-core"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "MIT AND MPL-2.0" # MPL-2.0: src/alac.rs
 description = "Funkot auto-DJ mixing engine: analysis, tempo-sync, DJ-style crossfades"
 
 [lib]
