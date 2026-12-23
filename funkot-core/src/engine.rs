@@ -3783,6 +3783,10 @@ fn first_live_bridge_frames(
     (bridge < total_frames as f64).then(|| (bridge as u64).max(head_frames + 1))
 }
 
+fn preview_failure(previews: Vec<Weak<Pcm>>) -> FailedAttempt {
+    if previews.is_empty() { FailedAttempt::BeforeReady } else { FailedAttempt::AfterPreview(previews) }
+}
+
 fn prepare_first_live(
     options: &EngineOptions,
     path: &std::path::Path,
@@ -3794,21 +3798,58 @@ fn prepare_first_live(
     let capture_provenance = options.capture_first_live_provenance;
     let mut preview_prepared_sha256 = None;
     let mut early = None;
+    let mut previews = Vec::new();
     let mut publish = |head: decode::AudioBuffer, whole: Option<&decode::AudioBuffer>| {
         let (analysis, provisional) = cache::get_cached_or_provisional(path, &options.cache_dir, whole.unwrap_or(&head))?;
         let initial = FirstLivePreparation::from_analysis(&analysis);
         let started = std::time::Instant::now();
-        let preview = finish_prepare(options, path, index, head, &initial, true, false)?;
+        let (rate, frames) = (head.sample_rate, head.frames);
+        let mut emit = |samples: &[f32], total: usize| {
+            if shutdown.load(Ordering::Relaxed) {
+                return Err(Error::Engine("cancelled".into()));
+            }
+            if !previews.is_empty() {
+                return Ok(());
+            }
+            // Start at exactly the same downbeat as the complete preview. Buffer
+            // enough beyond it to finish rendering at the measured throughput.
+            let first = if initial.first_downbeat < frames {
+                (initial.first_downbeat as f64 * position_scale(frames, total as u64)).round()
+            } else { 0.0 };
+            let ready = (samples.len() / 2) as f64;
+            let remaining = started.elapsed().as_secs_f64() * (total as f64 - ready) / ready;
+            let hz = options.output_sample_rate;
+            if ready - first <= remaining * FIRST_LIVE_BRIDGE_TIME_MARGIN * f64::from(hz)
+                + declick_frames(hz) as f64 {
+                return Ok(());
+            }
+            let track = pack_rendered(options, path, index, &initial, rate, frames,
+                initial.intro_bpm(), true, false, samples.to_vec(), total as u64)?;
+            let weak = Arc::downgrade(&track.samples);
+            if !send_msg(tx, LoaderMsg::Ready(track, None), shutdown) {
+                return Err(Error::Engine("cancelled".into()));
+            }
+            previews.push(weak);
+            Ok(())
+        };
+        let preview = prepare_with_progress(options, path, index, head, &initial, true, false,
+            if capture_provenance { None } else { Some(&mut emit) })?;
         let prepare_secs = started.elapsed().as_secs_f64();
         let output_secs = preview.frames as f64 / f64::from(options.output_sample_rate);
         if capture_provenance {
             preview_prepared_sha256 = Some(hash_track(&preview));
         }
         let pcm = Arc::downgrade(&preview.samples);
-        if !send_msg(tx, LoaderMsg::Ready(preview, None), shutdown) {
+        let msg = if previews.is_empty() {
+            LoaderMsg::Ready(preview, None)
+        } else {
+            LoaderMsg::Upgrade(preview, None)
+        };
+        if !send_msg(tx, msg, shutdown) {
             return Err(Error::Engine("cancelled".into()));
         }
-        early = Some((analysis, provisional, pcm, prepare_secs, output_secs));
+        previews.push(pcm);
+        early = Some((analysis, provisional, prepare_secs, output_secs));
         Ok(())
     };
     let mut published = false;
@@ -3833,10 +3874,7 @@ fn prepare_first_live(
                     index,
                     path: path.to_path_buf(),
                     message: e.to_string(),
-                    attempt: match early {
-                        Some((_, _, pcm, _, _)) => FailedAttempt::AfterPreview(vec![pcm]),
-                        None => FailedAttempt::BeforeReady,
-                    },
+                    attempt: preview_failure(previews),
                 },
                 shutdown,
             );
@@ -3861,14 +3899,14 @@ fn prepare_first_live(
         if let Err(e) = publish(head, Some(&buffer)) {
             return send_msg(tx, LoaderMsg::Failed {
                 index, path: path.to_path_buf(), message: e.to_string(),
-                attempt: FailedAttempt::BeforeReady,
+                attempt: preview_failure(previews),
             }, shutdown);
         }
     }
     let mut post_preview_failure = None;
-    let (analysis, used_provisional) = if let Some((analysis, provisional, preview_pcm, prepare_secs, output_secs)) = early {
+    let (analysis, used_provisional) = if let Some((analysis, provisional, prepare_secs, output_secs)) = early {
         let initial_analysis = FirstLivePreparation::from_analysis(&analysis);
-        post_preview_failure = Some(FailedAttempt::AfterPreview(vec![preview_pcm.clone()]));
+
         // A recorded replay regenerates exactly the preview and the full track, so a
         // capture keeps those two stages.
         let bridge_frames = (!capture_provenance)
@@ -3885,18 +3923,15 @@ fn prepare_first_live(
             };
             match finish_prepare(options, path, index, bridge, &initial_analysis, true, false) {
                 Ok(bridge) => {
-                    let bridge_attempt = FailedAttempt::AfterPreview(vec![
-                        preview_pcm.clone(),
-                        Arc::downgrade(&bridge.samples),
-                    ]);
+                    previews.push(Arc::downgrade(&bridge.samples));
                     if !send_msg(tx, LoaderMsg::Upgrade(bridge, None), shutdown) {
                         return false;
                     }
-                    post_preview_failure = Some(bridge_attempt);
                 }
                 Err(e) => warn!("first-live bridge for '{}' failed: {e}", path.display()),
             }
         }
+        post_preview_failure = Some(preview_failure(previews));
         (analysis, provisional)
     } else {
         match cache::get_cached_or_provisional(path, &options.cache_dir, &buffer) {
@@ -3939,7 +3974,11 @@ fn prepare_first_live(
 
     let total_frames = buffer.frames;
     let full_analysis = FirstLivePreparation::from_analysis(&analysis);
-    let full = match finish_prepare(options, path, index, buffer, &full_analysis, false, false) {
+    let mut check = |_: &[f32], _: usize| {
+        if shutdown.load(Ordering::Relaxed) { Err(Error::Engine("cancelled".into())) } else { Ok(()) }
+    };
+    let full = match prepare_with_progress(options, path, index, buffer, &full_analysis, false, false,
+        if capture_provenance { None } else { Some(&mut check) }) {
         Ok(t) => t,
         Err(e) => {
             return send_msg(
@@ -4156,6 +4195,22 @@ fn finish_prepare(
     preview: bool,
     head_only: bool,
 ) -> Result<PreparedTrack> {
+    prepare_with_progress(options, path, index, buffer, analysis, preview, head_only, None)
+}
+
+type RenderProgress<'a> = &'a mut dyn FnMut(&[f32], usize) -> Result<()>;
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_with_progress(
+    options: &EngineOptions,
+    path: &Path,
+    index: usize,
+    buffer: decode::AudioBuffer,
+    analysis: &FirstLivePreparation,
+    preview: bool,
+    head_only: bool,
+    progress: Option<RenderProgress<'_>>,
+) -> Result<PreparedTrack> {
     let intro_bpm = if analysis.intro_bpm().is_finite() && analysis.intro_bpm() > 0.0 {
         analysis.intro_bpm()
     } else {
@@ -4166,14 +4221,25 @@ fn finish_prepare(
     let sample_rate = buffer.sample_rate;
     let in_frames = buffer.frames;
 
-    let mut rendered = stretch::render_track_owned(
-        buffer.samples,
-        sample_rate,
-        options.output_sample_rate,
-        speed,
-        options.pitch_mode,
-    )?;
+    let rendered = match (options.pitch_mode, progress) {
+        (crate::PitchMode::Preserve, Some(progress)) => stretch::stream::render(
+            buffer.samples, sample_rate, options.output_sample_rate, speed, progress,
+        )?,
+        _ => stretch::render_track_owned(
+            buffer.samples, sample_rate, options.output_sample_rate, speed, options.pitch_mode,
+        )?,
+    };
+    let total = (rendered.len() / 2) as u64;
+    pack_rendered(options, path, index, analysis, sample_rate, in_frames, intro_bpm,
+        preview, head_only, rendered, total)
+}
 
+#[allow(clippy::too_many_arguments)]
+fn pack_rendered(
+    options: &EngineOptions, path: &Path, index: usize, analysis: &FirstLivePreparation,
+    sample_rate: u32, in_frames: u64, intro_bpm: f64, preview: bool, head_only: bool,
+    mut rendered: Vec<f32>, total: u64,
+) -> Result<PreparedTrack> {
     if preview {
         fade_out_tail(&mut rendered, declick_frames(options.output_sample_rate) as usize);
     }
@@ -4182,7 +4248,7 @@ fn finish_prepare(
     if out_frames == 0 {
         return Err(Error::Engine("empty prepared audio buffer".into()));
     }
-    let scale = position_scale(in_frames, out_frames);
+    let scale = position_scale(in_frames, total);
     let bar_frames = options.bar_frames();
 
     let mapped_fd = if preview && analysis.first_downbeat >= in_frames {
@@ -5976,6 +6042,35 @@ mod tests {
         assert!(prepare_first_live(&options, &path, 0, &tx, &AtomicBool::new(false), Some(pcm)));
         assert!(matches!(rx.try_recv(), Ok(LoaderMsg::Ready(track, _)) if track.preview));
         assert!(matches!(rx.try_iter().last(), Some(LoaderMsg::Upgrade(track, _)) if !track.preview));
+    }
+
+    #[test]
+    fn streamed_preview_failure_covers_every_published_buffer() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("stream.wav");
+        let buffer = crate::testutil::synth_track(180.0, 8, 8, 8, 8_000);
+        crate::testutil::write_wav(&path, &buffer).unwrap();
+        let cache_dir = directory.path().join("blocked");
+        std::fs::write(&cache_dir, b"file").unwrap();
+        let options = EngineOptions {
+            output_sample_rate: 8_000,
+            capture_first_live_provenance: false,
+            cache_dir,
+            ..Default::default()
+        };
+        let (tx, rx) = mpsc::sync_channel(4);
+        assert!(prepare_first_live(&options, &path, 0, &tx, &AtomicBool::new(false), None));
+        let messages: Vec<_> = rx.try_iter().collect();
+        let [LoaderMsg::Ready(prefix, None), LoaderMsg::Upgrade(head, None), ..,
+            LoaderMsg::Failed { attempt: FailedAttempt::AfterPreview(sent), .. }] = &messages[..]
+        else { panic!("missing streamed prefix, head or failure") };
+        assert!(prefix.preview && head.preview && prefix.frames < head.frames);
+        assert_eq!(prefix.first_downbeat_out, head.first_downbeat_out);
+        assert_eq!(sent.len(), messages.len() - 1);
+        for (msg, weak) in messages.iter().zip(sent) {
+            let (LoaderMsg::Ready(track, _) | LoaderMsg::Upgrade(track, _)) = msg else { panic!() };
+            assert!(Arc::ptr_eq(&weak.upgrade().unwrap(), &track.samples));
+        }
     }
 
     #[test]

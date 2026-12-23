@@ -1,5 +1,7 @@
 //! Offline whole-buffer time-stretch and resample helpers for the loader.
 
+pub(crate) mod stream;
+
 use std::borrow::Cow;
 
 use rubato::audioadapter_buffers::direct::InterleavedSlice;

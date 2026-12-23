@@ -11,16 +11,17 @@ Track(a,k) == [allocation |-> a, stage |-> k,
                 index |-> IF a<=3 THEN 1 ELSE 2, path |-> "Same"]
 Preview == Track(1,"Preview")
 Bridge == Track(1,"Bridge")
+Long == Track(1,"Long")
 Full == Track(1,"Full")
-Kinds == {"Preview","Bridge","Full","Head"}
+Kinds == {"Preview","Bridge","Long","Full","Head"}
 OtherPath == [Full EXCEPT !.path="Other"]
 Tracks == {Track(a,k): a \in {1,2,3,5}, k \in Kinds} \cup {OtherPath}
 SameOccurrence(t,u) == t.index=u.index /\ t.path=u.path
 Pcm(t) == <<t.allocation,t.stage>>
-NonHeadPreview(t) == IF t = None THEN FALSE ELSE t.stage \in {"Preview","Bridge"}
-Frames(t) == CASE t.stage = "Full" -> 3 [] t.stage = "Bridge" -> 2 [] OTHER -> 1
+NonHeadPreview(t) == IF t = None THEN FALSE ELSE t.stage \in {"Preview","Bridge","Long"}
+Frames(t) == CASE t.stage = "Full" -> 4 [] t.stage = "Long" -> 3 [] t.stage = "Bridge" -> 2 [] OTHER -> 1
 \* An incoming non-head preview is admitted only as a bridge longer than its target.
-Extends(t,incoming) == incoming.stage = "Bridge" /\ Frames(incoming) > Frames(t)
+Extends(t,incoming) == incoming.stage \in {"Bridge","Long"} /\ Frames(incoming) > Frames(t)
 LaterStage(t,incoming) == incoming.stage = "Full" \/ Extends(t,incoming)
 Ticket(g,n) == 4*g+n
 Depth == IF s.head THEN 12 ELSE 0
@@ -32,7 +33,7 @@ CanControl == OpenEngine /\ ~Stable
 
 Msg(k,t,a,transferred) == [kind |-> k, track |-> t, attempt |-> a, transferred |-> transferred,
                          previewPcm |-> IF transferred THEN {Pcm(Preview)} ELSE {}]
-SentPreviewPcm == {Pcm(Preview)} \cup (IF s.bridgeSent /\ ReportBridge THEN {Pcm(Bridge)} ELSE {})
+SentPreviewPcm == {Pcm(Preview)} \cup (IF ReportBridge THEN {Pcm(t): t \in s.bridges} ELSE {})
 EmptyMail == [g \in Gens |-> <<>>]
 PushHistory(st,t) ==
  LET release == st.history # None \/ ~st.armed
@@ -53,7 +54,7 @@ Init ==
             credits: [{0,1} -> 0..15], armed: {FALSE}, reserved: {FALSE},
             active: {None}, next: {None}, heads: {<<>>}, history: {None},
             position: {0}, fence: {FALSE}, stopped: {FALSE}, finished: {FALSE},
-            blocked: {FALSE}, exhausted: {FALSE}, failedPcm: {{}}, bridgeSent: {FALSE},
+            blocked: {FALSE}, exhausted: {FALSE}, failedPcm: {{}}, bridges: {{}},
             terminalWitness: {FALSE}, upgrades: {0},
             receiverSafe: {TRUE}, upgradeSafe: {TRUE}, permitSafe: {TRUE},
             playheadSafe: {TRUE}, injected: {FALSE}, dropped: {{}},
@@ -84,12 +85,13 @@ SendPrepared ==
             \/ s'=[s EXCEPT !.mail[s.gen]= <<Msg("Failed",None,a,FALSE)>>,
                             !.phase[s.gen]="Acquire", !.number[s.gen]=@+1]
 
-\* The bridge is optional: the producer sends it only when the measured rate needs one,
-\* and skips it when its preparation fails.
+\* The streamed prefix can grow to the full head and then an adaptive bridge.
 SendBridge ==
  /\ ~s.stopped /\ s.gen=0 /\ s.phase[0]="Bridge" /\ s.mail[0]= <<>>
- /\ s'=[s EXCEPT !.mail[0]= <<Msg("Upgrade",Bridge,1,FALSE)>>, !.phase[0]="Final",
-                  !.bridgeSent=TRUE]
+ /\ LET t == IF s.bridges = {} THEN Bridge ELSE Long
+    IN s'=[s EXCEPT !.mail[0]= <<Msg("Upgrade",t,1,FALSE)>>,
+                    !.phase[0]=IF t=Long THEN "Final" ELSE "Bridge",
+                    !.bridges=@ \cup {t}]
 SendFinal ==
  /\ ~s.stopped /\ s.gen=0 /\ s.phase[0] \in {"Bridge","Final"} /\ s.mail[0]= <<>>
  /\ \E outcome \in {"Upgrade","Failed"}:
@@ -104,7 +106,7 @@ UpgradeMatches(t,incoming) ==
       /\ (~CheckUpgradeStage \/
            (NonHeadPreview(t) /\ ~Failed(t) /\
               (IF CheckBridgeExtends THEN LaterStage(t,incoming)
-               ELSE incoming.stage \in {"Full","Bridge","Preview"})))
+               ELSE incoming.stage \in {"Full","Bridge","Long","Preview"})))
 UpgradeTarget(incoming) ==
  IF UpgradeMatches(s.active,incoming) THEN "Active"
  ELSE IF UpgradeMatches(s.next,incoming) THEN "Next" ELSE "Ignore"
@@ -115,7 +117,7 @@ ApplyUpgrade(st,incoming) ==
  LET target == UpgradeTarget(incoming)
      old == IF target="Active" THEN s.active ELSE s.next
      legal == IF target="Ignore" THEN TRUE ELSE CorrectUpgrade(old,incoming)
-     count == IF s.upgrades=3 THEN 3 ELSE s.upgrades+1
+     count == IF s.upgrades=4 THEN 4 ELSE s.upgrades+1
  IN IF target="Ignore" THEN st
     ELSE IF target="Active"
     THEN [st EXCEPT !.active=incoming,
@@ -244,10 +246,9 @@ PreviewWaitStutter ==
  /\ s.mail[s.gen]= <<>>
  /\ UNCHANGED s
 
-\* The producer sends at most one bridge and reports it on failure, so an injected bridge
-\* is a duplicate of the one it sent.
+\* Inject only duplicates of previously sent bridges.
 Injectable == {Full,Preview,Track(1,"Head"),Track(5,"Full"),OtherPath}
-                \cup (IF s.bridgeSent THEN {Bridge} ELSE {})
+                \cup s.bridges
 Next == TerminalStutter \/ PreviewWaitStutter \/ Producer \/ Drain \/ InjectTransport \/ Render \/ JumpForward \/ JumpPrevious \/ Revoke
         \/ Stop \/ Resume \/ BeginFuture \/ AbortFuture \/ CommitFuture
         \/ (\E incoming \in Injectable: Inject(incoming))
@@ -263,17 +264,17 @@ TypeOK ==
  /\ s.active \in Tracks \cup {None} /\ s.next \in Tracks \cup {None}
  /\ s.history \in Tracks \cup {None}
  /\ \A i \in DOMAIN s.heads: s.heads[i] \in Tracks
- /\ Len(s.heads)<=Depth /\ s.position \in 0..3
- /\ s.upgrades \in 0..3 /\ s.failedPcm \subseteq {Pcm(Preview),Pcm(Bridge)}
- /\ s.bridgeSent \in BOOLEAN
+ /\ Len(s.heads)<=Depth /\ s.position \in 0..4
+ /\ s.upgrades \in 0..4 /\ s.failedPcm \subseteq {Pcm(Preview),Pcm(Bridge),Pcm(Long)}
+ /\ s.bridges \subseteq {Bridge,Long}
  /\ s.armed \in BOOLEAN /\ s.reserved \in BOOLEAN /\ s.fence \in BOOLEAN
  /\ s.stopped \in BOOLEAN /\ s.finished \in BOOLEAN /\ s.blocked \in BOOLEAN
  /\ s.exhausted \in BOOLEAN /\ s.terminalWitness \in BOOLEAN
  /\ s.injected \in BOOLEAN /\ s.transportInjected \in BOOLEAN
 NoRetiredReceiverEffect == s.receiverSafe
 UpgradeSafe == s.upgradeSafe
-\* One bridge and one full upgrade at most.
-UpgradeAtMostOncePerStage == s.upgrades<=2
+\* Two bridges and one full upgrade at most.
+UpgradeAtMostOncePerStage == s.upgrades<=3
 PlayheadPreserved == s.playheadSafe
 NoPrematurePermitRelease == s.permitSafe
 HeldTracks == {t \in {s.active,s.next,s.history}: t # None} \cup {s.heads[i]: i \in DOMAIN s.heads}
@@ -289,7 +290,7 @@ HeadOnlyNeverWaits == s.head => ~s.blocked
 QueueShape == Len(s.heads)>0 => s.next # None
 ReceiverOwnsFirstLive == s.phase[1] \notin {"Bridge","Final"}
 PreviewEventuallyResolves ==
- \A t \in {Preview,Bridge}:
+ \A t \in {Preview,Bridge,Long}:
    [](s.active=t /\ s.position>=Frames(t)
          => <>(s.active # t \/ s.position<Frames(t) \/ s.stopped))
 EventuallyFiniteSourceEnds == ~s.head => <>s.finished
