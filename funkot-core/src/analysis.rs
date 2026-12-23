@@ -720,7 +720,7 @@ pub fn refine_kick_marker(
     (lo as u64).saturating_add(local).min(frames as u64 - 1)
 }
 
-const GROOVE_REFINE_BARS: u32 = 4;
+pub(crate) const GROOVE_REFINE_BARS: u32 = 4;
 const GROOVE_HAT_WEIGHT: f64 = 0.40;
 
 /// Refine a downbeat by scoring kick + hi-hat placement over the first few bars.

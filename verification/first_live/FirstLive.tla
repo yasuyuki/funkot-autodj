@@ -49,7 +49,7 @@ PopNext(st) ==
 
 Init ==
  /\ s \in [head: BOOLEAN, realtime: BOOLEAN, firstPreview: BOOLEAN,
-            gen: {0}, phase: [{0,1} -> {"Acquire"}],
+            gen: {0}, pendingFirst: {FALSE}, phase: [{0,1} -> {"Acquire"}],
             number: [{0,1} -> {1}], mail: {EmptyMail},
             credits: [{0,1} -> 0..15], armed: {FALSE}, reserved: {FALSE},
             active: {None}, next: {None}, heads: {<<>>}, history: {None},
@@ -69,6 +69,9 @@ Acquire ==
  /\ s.credits[s.gen] > 0
  /\ s' = [s EXCEPT !.phase[s.gen]="Preparing", !.credits[s.gen]=@-1]
 
+\* A first Ready unblocks ordered source admission. Its remaining upgrades
+\* may interleave with later Ready messages, but must precede Exhausted.
+\* Later preparations are abstracted at publication in this first-live model.
 SendPrepared ==
  /\ ~s.stopped /\ s.phase[s.gen]="Preparing" /\ s.mail[s.gen]= <<>>
  /\ LET n == s.number[s.gen]
@@ -77,27 +80,27 @@ SendPrepared ==
         kind == IF preview THEN "Preview" ELSE IF s.head THEN "Head" ELSE "Full"
         exhaustedAt == IF s.gen=0 THEN 4 ELSE 2
     IN IF n=exhaustedAt
-       THEN s'=[s EXCEPT !.mail[s.gen]= <<Msg("Exhausted",None,a,FALSE)>>,
-                        !.phase[s.gen]="Done"]
+       THEN /\ (s.gen # 0 \/ ~s.pendingFirst)
+            /\ s'=[s EXCEPT !.mail[s.gen]= <<Msg("Exhausted",None,a,FALSE)>>,
+                            !.phase[s.gen]="Done"]
        ELSE \/ s'=[s EXCEPT !.mail[s.gen]= <<Msg("Ready",Track(a,kind),a,FALSE)>>,
-                            !.phase[s.gen]=IF preview THEN "Bridge" ELSE "Acquire",
-                            !.number[s.gen]=IF preview THEN @ ELSE @+1]
+                            !.phase[s.gen]="Acquire",
+                            !.pendingFirst=@ \/ preview, !.number[s.gen]=@+1]
             \/ s'=[s EXCEPT !.mail[s.gen]= <<Msg("Failed",None,a,FALSE)>>,
                             !.phase[s.gen]="Acquire", !.number[s.gen]=@+1]
 
 \* The streamed prefix can grow to the full head and then an adaptive bridge.
 SendBridge ==
- /\ ~s.stopped /\ s.gen=0 /\ s.phase[0]="Bridge" /\ s.mail[0]= <<>>
+ /\ ~s.stopped /\ s.gen=0 /\ s.pendingFirst /\ Long \notin s.bridges /\ s.mail[0]= <<>>
  /\ LET t == IF s.bridges = {} THEN Bridge ELSE Long
     IN s'=[s EXCEPT !.mail[0]= <<Msg("Upgrade",t,1,FALSE)>>,
-                    !.phase[0]=IF t=Long THEN "Final" ELSE "Bridge",
                     !.bridges=@ \cup {t}]
 SendFinal ==
- /\ ~s.stopped /\ s.gen=0 /\ s.phase[0] \in {"Bridge","Final"} /\ s.mail[0]= <<>>
+ /\ ~s.stopped /\ s.gen=0 /\ s.pendingFirst /\ s.mail[0]= <<>>
  /\ \E outcome \in {"Upgrade","Failed"}:
       s'=[s EXCEPT !.mail[0]= <<[Msg(outcome,IF outcome="Upgrade" THEN Full ELSE None,1,TRUE)
                                   EXCEPT !.previewPcm=SentPreviewPcm]>>,
-                   !.phase[0]="Acquire", !.number[0]=2]
+                   !.pendingFirst=FALSE]
 Producer == Acquire \/ SendPrepared \/ SendBridge \/ SendFinal
 
 UpgradeMatches(t,incoming) ==
@@ -231,7 +234,7 @@ AbortFuture ==
  /\ s'=[s EXCEPT !.fence=FALSE]
 CommitFuture ==
  /\ CanControl /\ s.fence /\ s.gen=0
- /\ s'=[s EXCEPT !.gen=1, !.fence=FALSE, !.next=None, !.heads= <<>>,
+ /\ s'=[s EXCEPT !.gen=1, !.pendingFirst=FALSE, !.fence=FALSE, !.next=None, !.heads= <<>>,
         !.credits[1]=1+Depth, !.armed=(s.history # None),
         !.reserved=(s.active=None), !.exhausted=FALSE,
         !.failedPcm=IF KeepTerminal THEN @ ELSE {}]
@@ -258,7 +261,7 @@ Spec == SafetySpec /\ WF_vars(Producer) /\ WF_vars(DrainCurrent) /\ WF_vars(Rend
 TypeOK ==
  /\ s.gen \in Gens /\ s.head \in BOOLEAN /\ s.realtime \in BOOLEAN
  /\ s.firstPreview \in BOOLEAN
- /\ s.phase \in [Gens -> {"Acquire","Preparing","Bridge","Final","Done"}]
+ /\ s.phase \in [Gens -> {"Acquire","Preparing","Done"}]
  /\ s.number \in [Gens -> 1..4] /\ s.number[1] \in 1..2 /\ s.credits \in [Gens -> 0..15]
  /\ \A g \in Gens: Len(s.mail[g])<=1
  /\ s.active \in Tracks \cup {None} /\ s.next \in Tracks \cup {None}
@@ -288,7 +291,7 @@ RealtimeNeverBlocks == s.realtime => ~s.blocked
 StopIsTerminal == s.stopped => s.finished /\ ~s.blocked
 HeadOnlyNeverWaits == s.head => ~s.blocked
 QueueShape == Len(s.heads)>0 => s.next # None
-ReceiverOwnsFirstLive == s.phase[1] \notin {"Bridge","Final"}
+ReceiverOwnsFirstLive == s.gen=1 => ~s.pendingFirst
 PreviewEventuallyResolves ==
  \A t \in {Preview,Bridge,Long}:
    [](s.active=t /\ s.position>=Frames(t)

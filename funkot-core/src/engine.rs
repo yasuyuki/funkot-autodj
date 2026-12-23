@@ -3137,7 +3137,7 @@ impl Engine {
             return;
         }
 
-        if self.next_track.is_some() {
+        if self.auto_entry_ready() {
             self.begin_transition(0);
         } else if self.loader_exhausted {
         } else {
@@ -3146,8 +3146,15 @@ impl Engine {
         }
     }
 
+    fn auto_entry_ready(&self) -> bool {
+        self.next_track.as_ref().is_some_and(|next| {
+            !next.awaits_upgrade() || next.frames > next.first_downbeat_out.saturating_add(
+                bar_to_frames(next.intro_bars, self.bar_frames))
+        })
+    }
+
     fn try_begin_delayed_transition(&mut self) {
-        if self.next_track.is_none() {
+        if !self.auto_entry_ready() {
             return;
         }
         let Some(active) = self.active.as_ref() else {
@@ -3650,8 +3657,8 @@ fn stream_remaining(
     }
 }
 
-// Render once on the full track grid. Publish the intro plus fade before
-// completing the outro. Grow the runway geometrically on slower devices.
+// Render once on the full track grid. A manual fade only needs the entry,
+// while automatic mixing can skip bars and needs the complete intro.
 fn stream_next(
     options: &EngineOptions, path: &Path, index: usize, tx: &SyncSender<LoaderMsg>,
     shutdown: &AtomicBool, decoded: Option<decode::AudioBuffer>,
@@ -3666,8 +3673,11 @@ fn stream_next(
         let initial = FirstLivePreparation::from_analysis(&analysis);
         let (rate, frames) = (buffer.sample_rate, buffer.frames);
         let hz = options.output_sample_rate;
-        let mut runway = bar_to_frames(initial.intro_bars.saturating_add(options.fade_bars.max(1)),
-            options.bar_frames()).max(declick_frames(hz));
+        // One more bar covers the phase search on either side of the downbeat
+        // and keeps the tail fade outside the material used for entry.
+        let bars = options.fade_bars.max(crate::analysis::GROOVE_REFINE_BARS).saturating_add(1);
+        let mut runway = bar_to_frames(bars, options.bar_frames()).max(declick_frames(hz));
+        let intro = bar_to_frames(initial.intro_bars.saturating_add(bars), options.bar_frames());
         let start = std::time::Instant::now();
         let mut progress = |samples: &[f32], total: usize| {
             if shutdown.load(Ordering::Relaxed) || sent.last().is_some_and(|pcm| pcm.strong_count() == 0) {
@@ -3691,9 +3701,13 @@ fn stream_next(
             if !send_msg(tx, msg, shutdown) { return Err(Error::Engine("cancelled".into())); }
             sent.push(weak);
             let estimated = start.elapsed().as_secs_f64() * total as f64 / ready as f64;
-            runway = if (ready - first) as f64 > estimated * f64::from(hz) * FIRST_LIVE_BRIDGE_TIME_MARGIN {
-                u64::MAX
-            } else { runway.saturating_mul(2) };
+            let buffered = ready - first;
+            let enough = buffered as f64 > estimated * f64::from(hz) * FIRST_LIVE_BRIDGE_TIME_MARGIN;
+            runway = if enough {
+                if buffered >= intro { u64::MAX } else { intro }
+            } else {
+                runway.saturating_mul(2)
+            };
             Ok(())
         };
         prepare_with_progress(options, path, index, buffer, &initial, false, false, Some(&mut progress))
@@ -6231,10 +6245,13 @@ mod tests {
         let active = upgrade_test_track("repeat.wav", 32, 0.25, 1.0, true);
         let next = upgrade_test_track("repeat.wav", 32, 0.5, 1.0, true);
         let mut engine = Engine::from_prepared(EngineOptions::default(), vec![active.clone(), next.clone()]).unwrap();
+        engine.next_track.as_mut().unwrap().intro_bars = 8;
+        assert!(!engine.auto_entry_ready());
         let full = upgrade_test_track("repeat.wav", 128, 0.75, 1.0, false);
         engine.apply_matching_upgrade(full.clone(), None, Some(Arc::downgrade(&next.samples)), false);
         assert!(Arc::ptr_eq(&engine.active.as_ref().unwrap().track.samples, &active.samples));
         assert!(Arc::ptr_eq(&engine.next_track.as_ref().unwrap().samples, &full.samples));
+        assert!(engine.auto_entry_ready());
         engine.next_track = Some(upgrade_test_track("repeat.wav", 32, 0.1, 1.0, true));
         engine.apply_matching_upgrade(full, None, Some(Arc::downgrade(&next.samples)), false);
         assert!(engine.next_track.as_ref().unwrap().preview);
