@@ -16,13 +16,18 @@ Advance it only after reading every intervening change to covered code and
 confirming that the verifier still describes the new source. A pass against
 stale caller assumptions is not a product proof.
 
-Changes read since the anchor: `76f8346`, `110c9c2`, `b270c4b` and `b759857`.
-They are described except for `b270c4b`: `Engine::new_forward_only`, which the
-player uses for normal playback, discards outgoing PCM in `push_history` and
-returns slots through `release_outgoing_slot`. Neither TLC model has a
-no-history mode, so its history, Prev and permit results describe only engines
-that retain history. Forward-only relies on its native regressions until a
-model covers it; the anchor stays until then.
+Every change to covered code from the anchor through `ec270b0` has been read.
+The anchor stays because two parts of `Engine::new_forward_only`, which the
+player uses for normal playback, are outside both TLC models:
+
+- It discards outgoing PCM in `push_history` and returns slots through
+  `release_outgoing_slot`. The models' history, Prev and permit results
+  describe only engines that retain history.
+- Where `stream_forward` allows it, `stream_next` publishes each later track
+  as a growing `Ready`/`Extend` series. The models publish a later track once,
+  already complete.
+
+Native regressions are the only evidence for both until a model covers them.
 
 ## Covered promises
 
@@ -151,8 +156,9 @@ or first-live lifecycle; that promise has a separate model below.
 
 ## First-live lifecycle
 
-Inspect `prepare_first_live`, `loader_main_mode`, `send_msg`, `drain_loader`,
-`apply_upgrade`, `apply_queued_first_live_upgrade`, `await_preview_upgrade`,
+Inspect `prepare_live`, `loader_main_mode`, `forward_loader`, `stream_next`,
+`send_msg`, `drain_loader`, `apply_matching_upgrade`,
+`apply_queued_first_live_upgrade`, `await_preview_upgrade`,
 `revoke_next`, `start_first`, `push_history`, `retire_active`, accepted Prev,
 and future receiver exchange. The private `first_live.rs` predicates are
 imported directly by the existing Kani entry. Its four harnesses cover Upgrade
@@ -163,8 +169,8 @@ facts remain native adapters.
 Ready transfers one preparation slot to its buffer. Upgrade owns no extra slot.
 The private Failed payload distinguishes BeforeReady from AfterPreview(Weaks).
 The latter releases nothing, even if `revoke_next` already returned the slot.
-It names every preview PCM the producer sent, the bridge included, whether or
-not the Engine adopted the bridge. Its Weaks track terminal PCM through
+It names every preview PCM the producer sent, whether or not the Engine
+adopted it. Its Weaks track terminal PCM through
 queued/active/history and source changes without retaining the large payload. Do not infer this ownership from whether
 a matching deck happens to remain when failure is drained. Do not clear a
 retained terminal history merely because the receiver generation changed.
@@ -173,8 +179,12 @@ looping source reuses the earlier path/index.
 
 Only an unfailed non-head preview can accept a same-occurrence Upgrade: the
 full track, or a bridge, which is a non-head preview longer than the target.
-The bridge still awaits the full track; only a full adoption sets
-`is_first_live_full_ready`. Duplicates cannot replace adopted full PCM or
+The bridge still awaits the full track and does not set
+`is_first_live_full_ready`. A full first track sets it, and after a skip so does
+a full successor once it is active; completing a queued successor does not.
+`Extend` must also name the exact PCM it replaces, because a repeated track can
+hold the same path and index in the active and next slots at once. Duplicates
+cannot replace adopted full PCM or
 restart its fade, and an equal, shorter or head-only preview cannot replace a
 preview or bridge. A final failure
 preserves the audible preview tail, then ends that deck at EOF without waiting
@@ -204,10 +214,14 @@ python3 -B verification/check_manual_navigation.py --model first-live
 Read all three complete results: legal FIFO safety, conditional stable progress,
 and separately injected Upgrade robustness. `verification/README.md` owns the
 finite bounds, fairness assumptions, transition mapping and excluded behavior.
-The current producer emits one non-head first-live preview per Engine and, when
-`first_live_bridge_frames` says the full track would not be ready in time, one
-bridge; replacement workers emit neither. Provenance capture never sends a
-bridge. Reassess the Failed payload if the producer may send more previews.
+For the first track `prepare_live` sends up to three previews before the full
+track: a streamed prefix, the complete head, and a longer bridge when
+`first_live_bridge_frames` says the full track would not be ready in time. The
+prefix needs pitch-preserving rendering. Provenance capture sends only the head
+and the full track. The first `Ready` lets `forward_loader` admit later tracks,
+so their messages interleave with the first track's upgrades; `Exhausted` still
+waits for the last of them. A replacement worker has no first-live track.
+Reassess the model's two bridge stages if the producer may send more previews.
 The model leaves the bridge choice nondeterministic; no test forces its timing
 in `prepare_first_live`, so the R4 diagnostics `preview_upgrades` and
 `preview_wait_frames` are the evidence that the producer sends it. Generation isolation is receiver/channel ownership, not a
@@ -223,7 +237,9 @@ the native entry has additional independent guards. Breaking receiver exchange
 must fail its real Engine test. Misclassifying the producer after Ready must
 fail the synthetic producer adapter. Removing the outro-wait guard
 (`first_live_outro_wait`) must fail
-`preview_end_before_upgrade_does_not_arm_the_outro_transition`. Model variants
+`preview_end_before_upgrade_does_not_arm_the_outro_transition`. Ignoring the PCM
+that `Extend` names (`first_live_stream_identity`) must fail
+`repeated_track_extensions_follow_their_own_pcm`. Model variants
 separately break receiver, permit, terminal retention, bridge identity in the
 final failure (`ReportBridge`), failed EOF resolution, stage, bridge length
 (`CheckBridgeExtends`) and occurrence.
@@ -247,7 +263,9 @@ adoption of the actual new phase-worker result in realtime mode.
 A preview or bridge awaiting its full track (`PreparedTrack::awaits_upgrade`)
 never starts, arms or resumes the outro wait: its markers end at the preview's
 end, not at the track's outro. After the full track arrives, the outro is the
-full track's.
+full track's. As the incoming track, a preview can be mixed in once it holds
+more than its whole intro (`auto_entry_ready`); a shorter one delays the
+transition until an `Extend` makes it long enough.
 
 After a future-update abort or commit, an active non-head occurrence already in
 its outro resumes delayed adoption on the outro bar grid with the remaining

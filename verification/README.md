@@ -241,11 +241,10 @@ also includes the new Kani harnesses and isolated production mutations.
 
 ### Message ownership and terminal preview
 
-`Ready` transfers its preparation permit to the buffer. `Upgrade` uses that
-same slot, and so does a bridge Upgrade. A final Failed after preview Ready
+`Ready` transfers its preparation permit to the buffer. Every later `Upgrade` or
+`Extend` of that track uses the same slot. A final Failed after preview Ready
 carries a private `AfterPreview(Vec<Weak<PCM>>)` payload naming every preview PCM
-the producer sent (the preview, then the bridge when one was sent) and never
-releases another permit. The producer captures each identity on the loader thread
+the producer sent and never releases another permit. The producer captures each identity on the loader thread
 before sending it. Whether the Engine adopted the bridge does not change the
 payload, so a preview left in history after a rejected bridge is still terminal. Failures
 before Ready, ordinary full prepares and head-only prepares use `BeforeReady`
@@ -253,7 +252,8 @@ and release their untransferred permit. A short first-live file has no preview
 Ready and follows that same rule. Revoking the queued preview already returns
 its slot, so the later final failure must still release nothing.
 
-The Engine retains the failed previews' Weak identities for its lifetime. It
+The Engine retains each failed preview's Weak identity while a buffer still holds
+that PCM, and drops dead ones when it drains the next preview failure. It
 keeps no PCM payload alive and prevents allocation-address reuse. Moving that
 buffer through history, Prev and source replacement preserves its terminal
 status. The remaining head stays playable; at EOF the Engine retires it and
@@ -271,6 +271,7 @@ stateDiagram-v2
     QueuedPreview --> Full: Upgrade
     ActivePreview --> Full: Upgrade preserves playhead
     ActivePreview --> ActiveBridge: longer preview Upgrade
+    ActiveBridge --> ActiveBridge: longer bridge Upgrade
     ActiveBridge --> Full: Upgrade preserves playhead
     ActiveBridge --> TerminalPreview: final Failed names the bridge
     QueuedPreview --> TerminalPreview: final Failed, no permit return
@@ -291,13 +292,16 @@ then polls exhaustion; this does not cover longer replacement queues. Initial-so
 path/index as a looping PlaylistSource does; the replacement uses a fresh key.
 Attempt numbers are allocation/permit evidence only, never production guards.
 One optional source replacement explores old/new receiver isolation without
-integer generation wraparound. Replacement workers prepare full/head buffers
-and cannot create another non-head first-live preview.
+integer generation wraparound. Replacement workers never prepare a first-live
+track. Where `stream_forward` allows it, they and the initial worker publish
+later tracks through `stream_next` as growing previews. The model
+publishes those tracks once, already complete. It also always retains history.
+Native regressions, not this model, check streaming and forward-only slots.
 
 Head-only retains the real 12-head prefetch allowance and its resulting permit
 capacity. The bounded inputs do not enumerate a completely filled head queue.
-The frame abstraction has preview/head length one, bridge length two and full
-length three; native
+The frame abstraction has preview/head length one, two bridge stages of length
+two and three, and full length four; native
 replay tests cover actual frame and PCM adapters. This does not prove arbitrary
 buffer lengths, audio content, allocation behavior or throughput.
 
@@ -318,10 +322,10 @@ explicit stutter actions. TLC deadlock checking stays enabled elsewhere.
 
 | Model action | Product boundary and native evidence |
 |---|---|
-| `Acquire`, `SendPrepared`, `SendBridge`, `SendFinal` | `loader_main_mode`, `wait_permit`, `prepare_first_live` and `send_msg`: one acquired slot, Ready success, an optional bridge Upgrade, then Upgrade or stage-tagged Failed naming every sent preview PCM. |
+| `Acquire`, `SendPrepared`, `SendBridge`, `SendFinal` | `loader_main_mode`, `forward_loader`, `wait_permit`, `prepare_live` and `send_msg`: one acquired slot, Ready success, up to two longer preview Upgrades, then Upgrade or stage-tagged Failed naming every sent preview PCM. After the first Ready, `forward_loader` admits later tracks while those Upgrades remain; Exhausted waits for the final one. |
 | `Consume` Ready / `Revoke` | `drain_loader`, `take_next`, `revoke_next`: queued buffer ownership and one return on revocation. |
 | `Consume` Failed | Failure-stage permit decision and Weak terminal identity; final failure must not return a transferred slot. |
-| `ApplyUpgrade` | `upgrade_allowed`, `apply_upgrade`, `apply_queued_first_live_upgrade`: occurrence, stage and terminal guards before any PCM/fade mutation. |
+| `ApplyUpgrade` | `upgrade_allowed`, `apply_matching_upgrade`, `apply_queued_first_live_upgrade`: occurrence, stage and terminal guards before any PCM/fade mutation. |
 | `Render` | `preview_wait`, `await_preview_upgrade`, `tick_head_only`, `render_one_frame`: realtime yield, offline poll, terminal EOF and natural advance. `waiting_output_frames` plus native render regressions refine empty unfinished output to positive silence; this is an abstract stutter, preserving the caller’s continuation assumption. |
 | `JumpForward`, `JumpPrevious` | Accepted navigation ownership projection through next/history. Planner timing and transition DSP stay in their existing checks. |
 | `BeginFuture`, `AbortFuture`, `CommitFuture` | Existing future fence and receiver/pool replacement. Retained terminal history belongs to its buffer, not the new receiver. |
@@ -343,14 +347,23 @@ actual Ready/Failed order and the Weak payload. The bridge-stage and
 bridge-admission variants open the guard to every preview and close it to
 bridges; both must fail Kani and the Engine bridge regression.
 
-The producer sends a bridge only when the preview's measured preparation time,
-doubled, says the full track would not be ready before the preview ends
-(`first_live_bridge_frames`). The model leaves that choice nondeterministic;
+The producer first streams a prefix of the head as soon as twice the measured
+remaining render time is buffered past the downbeat, then sends the complete
+head as an Upgrade. It sends a longer bridge only when the head's measured
+preparation time, doubled, says the full track would not be ready before the
+head ends (`first_live_bridge_frames`). The model leaves both choices nondeterministic.
+`streamed_preview_failure_covers_every_published_buffer` checks the prefix, the
+head and the failure payload from the real producer;
 native tests check the sizing on R4 measurements and the Engine's bridge
-adoption and failure. No test forces the timing in `prepare_first_live` itself,
+adoption and failure. No test forces the bridge's timing in the producer itself,
 so device diagnostics (`preview_upgrades`, `preview_wait_frames`) are the
-evidence that the producer sends it. Provenance capture never sends a bridge,
-so recorded replays keep the preview/full pair they regenerate.
+evidence that the producer sends it. Provenance capture sends neither the prefix
+nor the bridge, so recorded replays keep the preview/full pair they regenerate.
+
+A forward-only loader names the PCM that each `Extend` replaces, because a
+repeated track can hold one path and index in two slots. That match is a native
+adapter outside the model: the `first_live_stream_identity` Engine mutation
+removes it and must fail `repeated_track_extensions_follow_their_own_pcm`.
 
 A preview or bridge awaiting its full track never starts, arms or resumes the
 automatic outro transition: its markers end at the preview's end, not the
