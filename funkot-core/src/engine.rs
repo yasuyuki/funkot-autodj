@@ -1650,7 +1650,7 @@ impl Engine {
     /// Authoritative end state, independent of queued Finished events.
     pub fn is_finished(&self) -> bool { self.finished }
 
-    /// True once a non-preview first-live track has been adopted on the active or queued deck.
+    /// Startup ends on full first-track adoption or a fully prepared successor after a skip.
     pub fn is_first_live_full_ready(&self) -> bool { self.first_live_full_adopted }
 
     /// Generation of the currently installed source (incremented at commit).
@@ -2687,6 +2687,7 @@ impl Engine {
         }
 
         self.prev = Some(prev_deck);
+        self.first_live_full_adopted |= !next_deck.track.preview;
         self.active = Some(next_deck);
         self.transition = Some(ActiveTransition {
             frames_into: 0,
@@ -2914,7 +2915,7 @@ impl Engine {
                 self.first_live_evidence = Some(provenance.evidence);
                 self.first_live_recipe = Some(provenance.recipe);
             }
-            if full && first {
+            if full {
                 self.first_live_full_adopted = true;
                 self.replay_upgrade_pending = false;
             }
@@ -3275,6 +3276,7 @@ impl Engine {
         });
 
         self.prev = Some(prev_deck);
+        self.first_live_full_adopted |= !next_deck.track.preview;
         self.active = Some(next_deck);
         let handoff_start = hpf_handoff_start(admission.fade_in_end, self.bar_frames);
         self.transition = Some(ActiveTransition {
@@ -6255,6 +6257,27 @@ mod tests {
         engine.next_track = Some(upgrade_test_track("repeat.wav", 32, 0.1, 1.0, true));
         engine.apply_matching_upgrade(full, None, Some(Arc::downgrade(&next.samples)), false);
         assert!(engine.next_track.as_ref().unwrap().preview);
+    }
+
+    #[test]
+    fn skipping_a_preview_completes_startup_on_the_successor_upgrade() {
+        let active = upgrade_test_track("repeat.wav", 32, 0.25, 1.0, true);
+        let next = upgrade_test_track("repeat.wav", 32, 0.5, 1.0, true);
+        let mut engine = Engine::from_prepared(EngineOptions::default(), vec![active.clone(), next.clone()]).unwrap();
+        let (tx, rx) = mpsc::sync_channel(4);
+        engine.loader_rx = rx;
+        engine.loader_exhausted = false;
+        let successor = engine.take_next().unwrap();
+        engine.start_first(successor);
+        for (previous, first) in [(&active, true), (&next, false)] {
+            tx.send(LoaderMsg::Extend {
+                previous: Arc::downgrade(&previous.samples),
+                track: upgrade_test_track("repeat.wav", 128, 0.75, 1.0, false),
+                first,
+            }).unwrap();
+            engine.drain_loader();
+            assert_eq!(engine.is_first_live_full_ready(), !first);
+        }
     }
 
     #[test]

@@ -27,6 +27,8 @@ FIRST_LIVE_MUTATIONS = (
 )
 
 FIRST_LIVE_ENGINE_MUTATIONS = (
+    ("first_live_stream_identity", None, (),
+     "repeated_track_extensions_follow_their_own_pcm"),
     ("first_live_receiver", None, (),
      "future_commit_retires_prepared_preparing_and_old_messages_and_permits"),
     ("first_live_producer", None, (),
@@ -35,6 +37,9 @@ FIRST_LIVE_ENGINE_MUTATIONS = (
      "preview_end_before_upgrade_does_not_arm_the_outro_transition"),
 )
 ENGINE_MUTATION_EDITS = {
+    "first_live_stream_identity": (("funkot-core/src/engine.rs",
+        "previous.as_ref().is_none_or(|pcm| std::ptr::eq(pcm.as_ptr(), Arc::as_ptr(&candidate.samples)))",
+        "true"),),
     "first_live_receiver": (("funkot-core/src/engine.rs",
                              "_rx: std::mem::replace(&mut self.loader_rx, rx)",
                              "_rx: rx"),),
