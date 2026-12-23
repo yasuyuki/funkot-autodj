@@ -190,6 +190,7 @@ fn replay_failure(progress: &CaptureProgress, window: CaptureWindow, request_fra
     }
 }
 
+#[allow(clippy::too_many_arguments, reason = "borrows the capture state and its four callbacks separately")]
 fn render_capture(
     engine: &mut Engine,
     trace_rx: &std::sync::mpsc::Receiver<NavigationTrace>,

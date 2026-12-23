@@ -358,7 +358,7 @@ pub(crate) fn first_overlap_tile_is_half_tie_for_test(
     let Some(tempo) = analyze_local_tempo_inner(
         segment, end / 2, sr, target, PeriodContext::Overlap,
     ) else { return false; };
-    let mono: Vec<f32> = segment.chunks_exact(2).map(|s| (s[0] + s[1]) * 0.5).collect();
+    let mono: Vec<f32> = segment.as_chunks::<2>().0.iter().map(|s| (s[0] + s[1]) * 0.5).collect();
     let Ok(onset) = onset_envelope(&mono, sr, HOP) else { return false; };
     local_period_support(&onset.novelty, tempo.bpm, sr, target, PeriodContext::Overlap)
         == PeriodSupport::HalfTie
@@ -370,7 +370,7 @@ fn overlap_onset_witness(samples: &(impl Interleaved + ?Sized), start: u64, end:
     let bar_hops = beat_hops * f64::from(BEATS_PER_BAR);
     if !beat_hops.is_finite() || beat_hops < 8.0 { return false; }
     let mono: Vec<f32> = samples.window(start as usize * 2..end as usize * 2)
-        .chunks_exact(2).map(|s| (s[0] + s[1]) * 0.5).collect();
+        .as_chunks::<2>().0.iter().map(|s| (s[0] + s[1]) * 0.5).collect();
     let Ok(onset) = onset_envelope(&mono, sr, HOP) else { return false; };
     let full_bars = (onset.novelty.len() as f64 / bar_hops).floor() as usize;
     if full_bars < 3 { return false; }
@@ -433,7 +433,7 @@ pub(crate) fn local_grid_continuous(
     let from = anchor.saturating_sub(padding as u64);
     let mut mono = vec![0.0; padding - (anchor - from) as usize];
     mono.extend(samples.window(from as usize * 2..end as usize * 2)
-        .chunks_exact(2).map(|s| (s[0] + s[1]) * 0.5));
+        .as_chunks::<2>().0.iter().map(|s| (s[0] + s[1]) * 0.5));
     let Ok(mut onset) = onset_envelope(&mono, sr, HOP) else { return false; };
     onset.novelty.drain(..padding_hops);
 
@@ -666,8 +666,7 @@ pub(crate) fn reconcile_intro_outro_for_track_bars(
     }
     if intro.low_confidence && outro.low_confidence {
         let section = SNAP_CANDIDATES.iter().copied()
-            .filter(|bars| bars.saturating_mul(2).saturating_add(OUTRO_LEAD_BARS) <= track_bars)
-            .last()
+            .rfind(|bars| bars.saturating_mul(2).saturating_add(OUTRO_LEAD_BARS) <= track_bars)
             .unwrap_or(SNAP_CANDIDATES[0]);
         return (section, section, true, true);
     }
@@ -2312,8 +2311,7 @@ fn pick_outro_full_drop(feats: &[BarFeat]) -> Option<SectionEstimate> {
             let after_med = after_vals[after_vals.len() / 2];
             let rel = after_med / far_med.max(1e-9);
             if after_med >= enter * 0.9
-                && rel >= OUTRO_MID_PLATEAU_FRAC_LO
-                && rel < OUTRO_MID_PLATEAU_FRAC_HI
+                && (OUTRO_MID_PLATEAU_FRAC_LO..OUTRO_MID_PLATEAU_FRAC_HI).contains(&rel)
             {
                 continue;
             }
@@ -2631,12 +2629,8 @@ fn ratio_anomaly_peak(feats: &[BarFeat], c: usize) -> f64 {
         .filter(|&i| i > 1 && i + 1 < feats.len())
         .map(|i| {
             let mut neigh = Vec::with_capacity(4);
-            for j in i.saturating_sub(2)..i {
-                neigh.push(feats[j].midhigh_ratio);
-            }
-            for j in (i + 1)..(i + 3).min(feats.len()) {
-                neigh.push(feats[j].midhigh_ratio);
-            }
+            neigh.extend(feats[i.saturating_sub(2)..i].iter().map(|f| f.midhigh_ratio));
+            neigh.extend(feats[(i + 1)..(i + 3).min(feats.len())].iter().map(|f| f.midhigh_ratio));
             if neigh.is_empty() {
                 return 0.0;
             }
@@ -3211,7 +3205,7 @@ fn bar_features(buffer: &AudioBuffer, bar_starts: &[u64], bar_len_frames: u64) -
         let mut prev = 0.0f32;
         let mut prev_x = 0.0f64;
         let mut prev_y = 0.0f64;
-        for ch in buffer.samples[base..end].chunks_exact(2) {
+        for ch in buffer.samples[base..end].as_chunks::<2>().0 {
             let t = 0.5 * (ch[0] + ch[1]);
             let x = f64::from(t);
             let y = alpha * (prev_y + x - prev_x);
@@ -3251,7 +3245,7 @@ fn measure_loudness(buffer: &AudioBuffer) -> (f64, f64) {
         return (TARGET_RMS_DBFS, 0.0);
     }
     let mut sum_sq = 0.0f64;
-    for ch in buffer.samples[..frames * 2].chunks_exact(2) {
+    for ch in buffer.samples[..frames * 2].as_chunks::<2>().0 {
         let s = 0.5 * (ch[0] + ch[1]);
         let x = f64::from(s);
         sum_sq += x * x;

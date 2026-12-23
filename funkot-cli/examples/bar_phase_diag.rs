@@ -45,7 +45,7 @@ fn report(path: &Path, cache_dir: &Path) -> Result<(), Box<dyn std::error::Error
 
     let mono: Vec<f32> = buf
         .samples
-        .chunks_exact(2)
+        .as_chunks::<2>().0.iter()
         .map(|f| (f[0] + f[1]) * 0.5)
         .collect();
     let block: i64 = std::env::var("BLOCK")

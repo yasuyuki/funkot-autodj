@@ -189,6 +189,7 @@ fn main() {
     );
 }
 
+#[allow(clippy::too_many_arguments, reason = "one call site; both decks' slices and positions")]
 fn measure_pair(
     prev_s: &[f32],
     poutro: u64,

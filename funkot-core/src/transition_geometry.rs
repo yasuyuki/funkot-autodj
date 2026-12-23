@@ -75,6 +75,7 @@ pub(crate) struct FrameAdmission {
     pub(crate) fade_out_end: u64,
 }
 
+#[allow(clippy::too_many_arguments, reason = "the proof drives every input independently")]
 pub(crate) fn admit_frames(
     prev_frames: u64,
     target_frames: u64,

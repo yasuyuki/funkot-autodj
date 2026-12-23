@@ -141,8 +141,8 @@ fn local_tempo_sparse_hits_and_half_time_are_not_sync_evidence() {
     let beat = sr as usize / 3;
     for spacing in [2, 4, 16] {
         let mut samples = pulse.samples.clone();
-        for (i, frame) in samples.chunks_exact_mut(2).enumerate() {
-            if (i / beat) % spacing != 0 { frame.fill(0.0); }
+        for (i, frame) in samples.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            if !(i / beat).is_multiple_of(spacing) { frame.fill(0.0); }
         }
         let t = analyze_local_tempo(&samples, 4 * sr as u64, sr, 180.0);
         assert!(!t.is_some_and(|t| t.in_transition_range), "spacing {spacing}: {t:?}");
@@ -1042,8 +1042,8 @@ fn structural_sync_rejects_weighted_aliases_sparse_pulses_and_noise() {
             (140.0, 180.0), (150.0, 180.0), (148.5, 198.0), (360.0, 180.0)] {
             let mut audio = synth_track(bpm, 16, 0, 0, sr);
             let beat = sr as f64 * 60.0 / bpm;
-            for (i, frame) in audio.samples.chunks_exact_mut(2).enumerate() {
-                let gain = if (i as f64 / beat).floor() as u64 % 3 == 0 { 1.0 } else { 0.35 };
+            for (i, frame) in audio.samples.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                let gain = if ((i as f64 / beat).floor() as u64).is_multiple_of(3) { 1.0 } else { 0.35 };
                 frame[0] *= gain; frame[1] *= gain;
             }
             assert!(local_sync_span(&audio.samples, 0, 8 * sr as u64, sr, target).is_none(),
@@ -1052,8 +1052,8 @@ fn structural_sync_rejects_weighted_aliases_sparse_pulses_and_noise() {
         let pulse = synth_track(180.0, 8, 0, 0, sr);
         for spacing in [2, 4, 16] {
             let mut samples = pulse.samples.clone();
-            for (i, frame) in samples.chunks_exact_mut(2).enumerate() {
-                if (i as u64 * 3 / sr as u64) % spacing != 0 { frame.fill(0.0); }
+            for (i, frame) in samples.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                if !(i as u64 * 3 / sr as u64).is_multiple_of(spacing) { frame.fill(0.0); }
             }
             assert!(local_sync_span(&samples, 0, 8 * sr as u64, sr, 180.0).is_none(),
                 "sparse spacing {spacing} at {sr}Hz");
@@ -1257,7 +1257,7 @@ fn constant_tempo_alternating_accents_keep_a_fixed_grid_overlap_syncable() {
         let bpm = 198.0;
         let mut audio = pulse_pattern_track(bpm, 16, sr, &[0.0, 1.0, 2.0, 3.0]);
         let beat = sr as f64 * 60.0 / bpm;
-        for (frame, sample) in audio.samples.chunks_exact_mut(2).enumerate() {
+        for (frame, sample) in audio.samples.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             if (frame as f64 / beat).floor() as u64 % 2 == 1 {
                 sample[0] *= 0.7;
                 sample[1] *= 0.7;

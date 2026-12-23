@@ -463,6 +463,7 @@ fn align_next_entry_with_reference(
         &next_kick, &next_hat, &next_groove)
 }
 
+#[allow(clippy::too_many_arguments, reason = "two decks' positions and envelope triples")]
 fn align_next_entry_from_envelopes(
     next_entry: u64, prev_frames: usize, prev_start: u64, next_frames: usize,
     beat_frames: f64, geometry: PhaseAlignGeometry,
@@ -489,8 +490,8 @@ fn align_next_entry_from_envelopes(
         (lag_hops, fine_corr)
     };
 
-    let (lag_kick, corr_kick) = best_lag(&prev_kick, &next_kick);
-    let (lag_hat, corr_hat) = best_lag(&prev_hat, &next_hat);
+    let (lag_kick, corr_kick) = best_lag(prev_kick, next_kick);
+    let (lag_hat, corr_hat) = best_lag(prev_hat, next_hat);
 
     let (lag_groove, corr_groove) = best_lag(prev_groove, next_groove);
 
@@ -554,6 +555,7 @@ fn align_next_entry_from_envelopes(
 ///
 /// Returns `(next_entry, prev_nudge_frames)` — the nudge skips a few frames of
 /// the previous deck when next cannot move earlier (intro already at head).
+#[allow(clippy::too_many_arguments, reason = "public signature used by diagnostics")]
 pub fn align_next_entry_with_phase_hypotheses(
     prev_interleaved: &(impl Interleaved + ?Sized),
     prev_start: u64,
@@ -624,7 +626,7 @@ fn mono_slice(interleaved: &(impl Interleaved + ?Sized), start: usize, n: usize)
     if start >= end {
         return Vec::new();
     }
-    interleaved.window(start * 2..end * 2).chunks_exact(2).map(|s| 0.5 * (s[0] + s[1])).collect()
+    interleaved.window(start * 2..end * 2).as_chunks::<2>().0.iter().map(|s| 0.5 * (s[0] + s[1])).collect()
 }
 
 #[derive(Clone, Copy)]
@@ -974,7 +976,7 @@ fn build_manual_plan(request: ManualRequest) -> ManualPlan {
         && manual_anchor_supported(&request.target, request.key.target_first, beat);
     if !anchors { return simple("structural marker uncertain"); }
 
-    let aligned_configuration = request.fade_bars % 4 == 0 && request.key.target_intro % 4 == 0;
+    let aligned_configuration = request.fade_bars.is_multiple_of(4) && request.key.target_intro.is_multiple_of(4);
     let next_marker_boundary = |grid_bars: f64| {
         let relative = request.playhead.saturating_sub(request.key.active_first) as f64;
         let mut bars = (relative / request.bar_frames / grid_bars).floor() * grid_bars;
@@ -1135,9 +1137,9 @@ fn build_manual_plan(request: ManualRequest) -> ManualPlan {
                 nominal.saturating_add(overlap), request.sample_rate,
                 request.target_bpm,
             );
-            let four_bar = aligned_configuration && schedule.skip % 4 == 0
-                && schedule.f_eff % 4 == 0 && schedule.fadeout_start % 4 == 0
-                && schedule.fadeout_end % 4 == 0 && schedule.m % 4 == 0;
+            let four_bar = aligned_configuration && schedule.skip.is_multiple_of(4)
+                && schedule.f_eff.is_multiple_of(4) && schedule.fadeout_start.is_multiple_of(4)
+                && schedule.fadeout_end.is_multiple_of(4) && schedule.m.is_multiple_of(4);
             let reason = if beat_only && !target_structure_known {
                 "beat sync: both structural identities unknown"
             } else if beat_only {
@@ -4189,7 +4191,7 @@ fn hash_f32_samples(hash: &mut Sha256, samples: &[f32]) {
         buf[pos..pos + 4].copy_from_slice(&sample.to_bits().to_le_bytes());
         pos += 4;
         if pos == buf.len() {
-            hash.update(&buf);
+            hash.update(&buf[..]);
             pos = 0;
         }
     }
@@ -4601,6 +4603,7 @@ pub fn refine_output_downbeat(
 /// - End-anchored outro: phase locked on the sparse **outro tail**, then walked
 ///   back `outro_bars`. May differ from the intro grid by ~0.5–1 beat;
 ///   [`align_next_entry_with_phase_hypotheses`] selects the better sync.
+#[allow(clippy::too_many_arguments, reason = "public signature used by diagnostics")]
 pub fn prepare_output_markers(
     interleaved_stereo: &[f32],
     sample_rate: u32,
@@ -5114,11 +5117,11 @@ mod tests {
                 assert_eq!(&output[..2], &[0.0; 2]);
                 assert_eq!(&output[(span - 1) * 2..], &reference[(span - 1) * 2..]);
                 for channel in 0..2 {
-                    let raw_step = reference.chunks_exact(2).map(|f| f[channel]).collect::<Vec<_>>()
+                    let raw_step = reference.as_chunks::<2>().0.iter().map(|f| f[channel]).collect::<Vec<_>>()
                         .windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
                     let peak = reference.iter().map(|x| x.abs()).fold(0.0f32, f32::max);
                     let bound = raw_step + peak / (span - 1) as f32;
-                    let step = output.chunks_exact(2).map(|f| f[channel]).collect::<Vec<_>>()
+                    let step = output.as_chunks::<2>().0.iter().map(|f| f[channel]).collect::<Vec<_>>()
                         .windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
                     assert!(step <= bound + f32::EPSILON);
                     assert!(reference[channel].abs() > bound);
@@ -5341,9 +5344,11 @@ mod tests {
     }
 
     fn phase_test_engine(realtime: bool, intro_bars: u32, sample_rate: u32) -> Engine {
-        let mut options = EngineOptions::default();
-        options.output_sample_rate = sample_rate;
-        options.loop_playlist = false;
+        let options = EngineOptions {
+            output_sample_rate: sample_rate,
+            loop_playlist: false,
+            ..EngineOptions::default()
+        };
         let mut engine = Engine::from_prepared(
             options,
             vec![phase_test_track(0, 8, 16), phase_test_track(1, intro_bars, 16)],
@@ -6443,13 +6448,15 @@ mod tests {
             let frames = span as usize + 48;
             let mut preview = upgrade_test_track("upgrade.wav", frames, 0.0, 0.5, true);
             let mut full = upgrade_test_track("upgrade.wav", frames, 0.0, 0.25, false);
-            Arc::make_mut(&mut preview.samples).edit(|samples| samples.chunks_exact_mut(2).enumerate()
+            Arc::make_mut(&mut preview.samples).edit(|samples| samples.as_chunks_mut::<2>().0.iter_mut().enumerate()
                 .for_each(|(i, s)| s.fill(0.1 + i as f32 / 1000.0)));
-            Arc::make_mut(&mut full.samples).edit(|samples| samples.chunks_exact_mut(2).enumerate()
+            Arc::make_mut(&mut full.samples).edit(|samples| samples.as_chunks_mut::<2>().0.iter_mut().enumerate()
                 .for_each(|(i, s)| s.fill(-0.7 + i as f32 / 2000.0)));
-            let mut options = EngineOptions::default();
-            options.output_sample_rate = sr;
-            options.loop_playlist = false;
+            let options = EngineOptions {
+                output_sample_rate: sr,
+                loop_playlist: false,
+                ..EngineOptions::default()
+            };
             let mut engine = Engine::from_prepared(options, vec![preview.clone()]).unwrap();
             let arrival = 7u64;
             let mut prefix = vec![0.0; arrival as usize * 2];
@@ -6588,9 +6595,11 @@ mod tests {
     fn first_live_replay_keeps_offline_phase_alignment_when_worker_is_unavailable() {
         let mut ordinary = phase_test_engine(false, 8, 44_100);
         ordinary.begin_transition(0);
-        let mut options = EngineOptions::default();
-        options.output_sample_rate = 44_100;
-        options.loop_playlist = false;
+        let options = EngineOptions {
+            output_sample_rate: 44_100,
+            loop_playlist: false,
+            ..EngineOptions::default()
+        };
         let mut replay = Engine::from_prepared_first_live(options,
             replay_stage(phase_test_track(0, 8, 16), None), vec![phase_test_track(1, 8, 16)],
             FirstLiveReplaySchedule { ready_at_render_frame: 0, upgrade_at_render_frame: None, upgrade_adoption: None }).unwrap();
@@ -7702,9 +7711,11 @@ mod tests {
 
     #[test]
     fn history_rollover_cancels_an_accepted_previous_navigation() {
-        let mut options = EngineOptions::default();
-        options.output_sample_rate = 44_100;
-        options.loop_playlist = false;
+        let options = EngineOptions {
+            output_sample_rate: 44_100,
+            loop_playlist: false,
+            ..EngineOptions::default()
+        };
         let mut engine = Engine::from_prepared(options, vec![
             phase_test_track(0, 8, 16),
             phase_test_track(1, 8, 16),
@@ -8072,10 +8083,12 @@ mod natural_handoff_tests {
     const BAR: u64 = 4_000;
 
     fn handoff_options() -> EngineOptions {
-        let mut options = EngineOptions::default();
-        options.output_sample_rate = 3_000;
-        options.rate = 1.0;
-        options.loop_playlist = false;
+        let options = EngineOptions {
+            output_sample_rate: 3_000,
+            rate: 1.0,
+            loop_playlist: false,
+            ..EngineOptions::default()
+        };
         assert_eq!(options.bar_frames(), BAR as f64);
         options
     }

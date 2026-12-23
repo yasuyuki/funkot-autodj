@@ -59,8 +59,10 @@ jobs:
       - name: Install system deps
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends g++ libclang-dev pkg-config libasound2-dev
       - uses: dtolnay/rust-toolchain@master
-        with: { toolchain: "${{ needs.gate.outputs.rust }}" }
+        with: { toolchain: "${{ needs.gate.outputs.rust }}", components: clippy }
       - uses: Swatinem/rust-cache@v2
+      - name: cargo clippy --locked --workspace --all-targets
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Check README cache-version claims
         run: ./scripts/check-readme-cache-version.sh
       - name: cargo test --locked --workspace --release

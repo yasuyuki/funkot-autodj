@@ -37,6 +37,8 @@
 //! the boundary). Compare against `TrackAnalysis::outro_structure_bars`
 //! instead — see `eval_sections.rs`.
 
+#![allow(clippy::tabs_in_doc_comments, reason = "the format example shows the TSV header's real tabs")]
+
 use std::fs;
 use std::path::Path;
 

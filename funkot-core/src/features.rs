@@ -170,9 +170,9 @@ fn frame_summaries(window_mono: &[f32], sample_rate: u32) -> Vec<FrameSummary> {
         let mut tonal_energy = 0.0f64;
         let mut tonal_count = 0usize;
 
-        for k in 0..=N_FFT / 2 {
+        for (k, bin) in buf[..=N_FFT / 2].iter().enumerate() {
             let freq = k as f64 * sr / N_FFT as f64;
-            let power = f64::from(buf[k].norm_sqr());
+            let power = f64::from(bin.norm_sqr());
             band_power[band_index(freq)] += power;
             if (CHROMA_LO_HZ..CHROMA_HI_HZ).contains(&freq) {
                 let mag = power.sqrt();
@@ -204,8 +204,8 @@ fn frame_summaries(window_mono: &[f32], sample_rate: u32) -> Vec<FrameSummary> {
         let mut periodicity = 0.0f64;
         if r0 > SILENCE_EPS {
             let mut best = 0.0f64;
-            for lag in voiced_lag_lo..=voiced_lag_hi {
-                let r = f64::from(autocorr[lag].re) / r0;
+            for c in &autocorr[voiced_lag_lo..=voiced_lag_hi] {
+                let r = f64::from(c.re) / r0;
                 if r > best {
                     best = r;
                 }

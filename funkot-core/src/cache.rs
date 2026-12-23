@@ -1296,7 +1296,7 @@ mod tests {
         let dir = TempDir::new("permissions");
         let path = cache_path(dir.path(), TEST_HASH).unwrap();
         store(dir.path(), TEST_HASH, &sample_analysis()).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o0)).unwrap();
         // Root can bypass mode bits; do not falsely claim permission coverage.
         if fs::read(&path).is_ok() {
             fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
@@ -1311,7 +1311,7 @@ mod tests {
         let hash = content_hash(&source).unwrap();
         let inaccessible = cache_path(dir.path(), &hash).unwrap();
         fs::write(&inaccessible, serde_json::to_vec(&sample_analysis()).unwrap()).unwrap();
-        fs::set_permissions(&inaccessible, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(&inaccessible, fs::Permissions::from_mode(0o0)).unwrap();
         let empty = crate::decode::AudioBuffer { samples: vec![], sample_rate: 44_100, frames: 0 };
         let error = get_or_analyze(&source, dir.path(), &empty).unwrap_err();
         assert!(error.to_string().contains("cannot read cache"), "{error}");
