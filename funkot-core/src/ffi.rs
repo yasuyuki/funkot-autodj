@@ -292,8 +292,9 @@ pub unsafe extern "C" fn funkot_engine_render(
         return 0;
     }
     let result = catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: engine/out checked non-null; out has max_frames*2 samples.
+        // SAFETY: engine is non-null and, per the contract, live and unshared.
         let handle = unsafe { &mut *engine };
+        // SAFETY: out is non-null and has max_frames*2 writable samples.
         let buf = unsafe { std::slice::from_raw_parts_mut(out, max_frames.saturating_mul(2)) };
         drain_events(handle);
         let n = handle.engine.render(buf);

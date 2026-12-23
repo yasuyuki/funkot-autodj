@@ -13,6 +13,9 @@ path = "src/main.rs"
 name = "funkot_cli"
 path = "src/lib.rs"
 
+[lints]
+workspace = true
+
 [dependencies]
 funkot-core = { path = "../funkot-core", features = ["testutil"] }
 cpal = "0.18"

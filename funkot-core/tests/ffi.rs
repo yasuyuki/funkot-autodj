@@ -48,6 +48,7 @@ fn default_test_options(cache_dir: &CStr) -> FunkotOptions {
         output_sample_rate: 0,
         cache_dir: std::ptr::null(),
     };
+    // SAFETY: options is a valid local.
     unsafe {
         funkot_options_default(&mut options);
     }
@@ -74,10 +75,12 @@ fn ffi_single_track_render_and_events() {
 
     let mut err = [0i8; 256];
     let engine =
+        // SAFETY: each pointer is null or a live local with the length passed.
         unsafe { funkot_engine_new(&options, path_ptrs.as_ptr(), 1, err.as_mut_ptr(), err.len()) };
     assert!(
         !engine.is_null(),
         "engine_new failed: {}",
+        // SAFETY: write_err always NUL-terminates err.
         unsafe { CStr::from_ptr(err.as_ptr()) }.to_string_lossy()
     );
 
@@ -85,6 +88,7 @@ fn ffi_single_track_render_and_events() {
     let mut produced_audio = false;
     let mut spins = 0u64;
     loop {
+        // SAFETY: engine is live and unshared; buf holds two samples per frame.
         let n = unsafe { funkot_engine_render(engine, buf.as_mut_ptr(), 4096) };
         if n == 0 {
             break;
@@ -109,6 +113,7 @@ fn ffi_single_track_render_and_events() {
             path: [0; 512],
             detail: [0; 256],
         };
+        // SAFETY: engine is live and unshared; event is a valid local.
         let got = unsafe { funkot_engine_poll_event(engine, &mut event) };
         if got == 0 {
             break;
@@ -128,6 +133,7 @@ fn ffi_single_track_render_and_events() {
     assert!(saw_started, "TRACK_STARTED missing");
     assert!(saw_finished, "FINISHED missing");
 
+    // SAFETY: engine came from funkot_engine_new and is not used again.
     unsafe {
         funkot_engine_free(engine);
     }
@@ -137,6 +143,7 @@ fn ffi_single_track_render_and_events() {
 #[test]
 fn ffi_null_and_invalid_inputs() {
     let mut err = [0i8; 128];
+    // SAFETY: each pointer is null or a live local with the length passed.
     let engine = unsafe {
         funkot_engine_new(
             std::ptr::null(),
@@ -147,6 +154,7 @@ fn ffi_null_and_invalid_inputs() {
         )
     };
     assert!(engine.is_null());
+    // SAFETY: write_err always NUL-terminates err.
     let msg = unsafe { CStr::from_ptr(err.as_ptr()) }.to_string_lossy();
     assert!(msg.contains("NULL"), "err={msg}");
 
@@ -157,12 +165,14 @@ fn ffi_null_and_invalid_inputs() {
     let options = default_test_options(cache_c.as_c_str());
     err = [0i8; 128];
     let engine =
+        // SAFETY: each pointer is null or a live local with the length passed.
         unsafe { funkot_engine_new(&options, std::ptr::null(), 0, err.as_mut_ptr(), err.len()) };
     assert!(!engine.is_null(), "empty playlist should succeed");
 
     let mut buf = vec![1.0f32; 64];
     let mut n = 1usize;
     for _ in 0..500 {
+        // SAFETY: engine is live and unshared; buf holds two samples per frame.
         n = unsafe { funkot_engine_render(engine, buf.as_mut_ptr(), 32) };
         if n == 0 {
             break;
@@ -178,12 +188,14 @@ fn ffi_null_and_invalid_inputs() {
         detail: [0; 256],
     };
     let mut saw_finished = false;
+    // SAFETY: engine is live and unshared; event is a valid local.
     while unsafe { funkot_engine_poll_event(engine, &mut event) } == 1 {
         if event.type_ == FunkotEventType::Finished {
             saw_finished = true;
         }
     }
     assert!(saw_finished, "FINISHED should be queued for empty playlist");
+    // SAFETY: engine came from funkot_engine_new and is not used again.
     unsafe {
         funkot_engine_free(engine);
     }
@@ -193,17 +205,21 @@ fn ffi_null_and_invalid_inputs() {
     let path_ptrs = [bad_ptr];
     err = [0i8; 128];
     let engine =
+        // SAFETY: each pointer is null or a live local with the length passed.
         unsafe { funkot_engine_new(&options, path_ptrs.as_ptr(), 1, err.as_mut_ptr(), err.len()) };
     assert!(engine.is_null());
+    // SAFETY: write_err always NUL-terminates err.
     let msg = unsafe { CStr::from_ptr(err.as_ptr()) }.to_string_lossy();
     assert!(msg.contains("UTF-8"), "err={msg}");
 
+    // SAFETY: null pointers are documented as accepted.
     unsafe {
         funkot_engine_free(std::ptr::null_mut());
         funkot_engine_stop(std::ptr::null_mut());
     }
 
     assert_eq!(
+        // SAFETY: null pointers are documented as accepted.
         unsafe { funkot_engine_poll_event(std::ptr::null_mut(), std::ptr::null_mut()) },
         0
     );
@@ -236,12 +252,14 @@ fn ffi_path_truncation_valid_utf8() {
     let options = default_test_options(cache_c.as_c_str());
 
     let engine =
+        // SAFETY: each pointer is null or a live local with the length passed.
         unsafe { funkot_engine_new(&options, path_ptrs.as_ptr(), 1, std::ptr::null_mut(), 0) };
     assert!(!engine.is_null());
 
     let mut buf = vec![0.0f32; 1024 * 2];
     let mut started_path = None;
     for _ in 0..10_000_000 {
+        // SAFETY: engine is live and unshared; buf holds two samples per frame.
         let _ = unsafe { funkot_engine_render(engine, buf.as_mut_ptr(), 1024) };
         let mut event = FunkotEvent {
             type_: FunkotEventType::None,
@@ -249,6 +267,7 @@ fn ffi_path_truncation_valid_utf8() {
             path: [0; 512],
             detail: [0; 256],
         };
+        // SAFETY: engine is live and unshared; event is a valid local.
         while unsafe { funkot_engine_poll_event(engine, &mut event) } == 1 {
             if event.type_ == FunkotEventType::TrackStarted {
                 let s = event_path_str(&event).to_string();
@@ -268,6 +287,7 @@ fn ffi_path_truncation_valid_utf8() {
     }
     assert!(started_path.is_some(), "TRACK_STARTED not observed");
 
+    // SAFETY: engine came from funkot_engine_new and is not used again.
     unsafe {
         funkot_engine_free(engine);
     }

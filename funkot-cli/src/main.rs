@@ -537,6 +537,8 @@ fn fmt_hms(d: Duration) -> String {
 }
 
 fn local_hms() -> String {
+    // SAFETY: all-zero bytes are a valid tm, and t and tm are locals that outlive
+    // each call that takes their address.
     unsafe {
         let t = libc::time(std::ptr::null_mut());
         let mut tm = std::mem::zeroed();

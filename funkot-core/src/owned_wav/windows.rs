@@ -37,13 +37,17 @@ struct Standard { allocation: i64, size: i64, links: u32, delete_pending: u8, di
 fn info<T: Default>(file: &File, class: i32) -> io::Result<T> {
     let mut value = T::default();
     // Each caller supplies the documented structure for this information class.
+    // SAFETY: file is open; value is writable for the size passed, and every T
+    // used here is plain integers, valid for any bytes the call writes.
     if unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), class, (&mut value as *mut T).cast(), std::mem::size_of::<T>() as u32) } == 0 { return Err(io::Error::last_os_error()); }
     Ok(value)
 }
 fn nt_result(status: i32) -> io::Result<()> {
+    // SAFETY: takes the status by value and has no pointer arguments.
     if status < 0 { Err(io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(status) } as i32)) } else { Ok(()) }
 }
 fn id(file: &File) -> io::Result<FileId> {
+    // SAFETY: file keeps the handle open for the call.
     if unsafe { GetFileType(file.as_raw_handle()) } != 1 || file.metadata()?.file_attributes() & 0x400 != 0 {
         return Err(invalid("reparse point or non-disk object; retained"));
     }
@@ -82,6 +86,7 @@ pub(super) fn normal_path(path: &Path) -> io::Result<PathBuf> {
 fn canonical(file: &File) -> io::Result<PathBuf> {
     let mut buffer = vec![0u16; 256];
     loop {
+        // SAFETY: file is open; buffer is writable for the length passed.
         let n = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle(), buffer.as_mut_ptr(), buffer.len() as u32, 0) };
         if n == 0 { return Err(io::Error::last_os_error()); }
         if (n as usize) < buffer.len() { buffer.truncate(n as usize); return normal_path(&PathBuf::from(OsString::from_wide(&buffer))); }
@@ -105,8 +110,10 @@ fn relative_options(parent: &File, name: &str, access: u32, sharing: u32, dispos
     // SYNCHRONIZE, synchronous nonalert I/O, no leaf reparsing. Type checked
     // through the resulting handle, including for metadata-only existence tests.
     let options = 0x20 | 0x00200000 | extra | if directory { 0 } else { 0x40 };
+    // SAFETY: object, string, utf16 and parent outlive the call; raw and status
+    // are writable. The handle is synchronous, so nothing is written later.
     nt_result(unsafe { NtCreateFile(&mut raw, access | 0x100000, &mut object, &mut status, std::ptr::null(), 0x80, sharing, disposition, options, std::ptr::null(), 0) })?;
-    // Successful NtCreateFile transfers one valid owned handle to File.
+    // SAFETY: successful NtCreateFile transfers one valid owned handle to File.
     let file = unsafe { File::from_raw_handle(raw) };
     id(&file)?;
     Ok(file)
@@ -180,10 +187,14 @@ pub(super) fn names(dir: &Directory) -> io::Result<Vec<String>> {
     loop {
         let mut storage = vec![0u64; 8192];
         let size = (storage.len() * 8) as u32;
+        // SAFETY: the directory is open; storage is writable for size bytes and
+        // its u64 alignment satisfies the directory entry layout.
         if unsafe { GetFileInformationByHandleEx(dir.file.as_raw_handle(), if restart { 11 } else { 10 }, storage.as_mut_ptr().cast(), size) } == 0 {
             let e = io::Error::last_os_error(); if e.raw_os_error() == Some(18) { return Ok(names); } return Err(e);
         }
         restart = false;
+        // SAFETY: storage holds size initialized bytes and is not written while
+        // bytes is alive; u8 has no alignment requirement.
         let bytes = unsafe { std::slice::from_raw_parts(storage.as_ptr().cast::<u8>(), size as usize) };
         let mut offset = 0;
         loop {
@@ -217,12 +228,15 @@ pub(super) fn persist(dir: &Directory, side: &str, claim: &Claim, create: bool) 
     let bytes = (offset + wide.len()*2).max(std::mem::size_of::<RenameInfo>());
     let mut storage = vec![0usize; bytes.div_ceil(std::mem::size_of::<usize>())];
     let ptr = storage.as_mut_ptr().cast::<RenameInfo>();
-    // Aligned, zero-initialized variable-length FILE_RENAME_INFORMATION.
+    // SAFETY: storage is an aligned, zero-initialized FILE_RENAME_INFORMATION of
+    // at least offset + wide.len()*2 bytes, and does not overlap wide.
     unsafe {
         (*ptr).replace = u8::from(!create); (*ptr).root = dir.file.as_raw_handle(); (*ptr).len = (wide.len()*2) as u32;
         std::ptr::copy_nonoverlapping(wide.as_ptr(), storage.as_mut_ptr().cast::<u8>().add(offset).cast::<u16>(), wide.len());
     }
     let mut status = IoStatus::default();
+    // SAFETY: file is open; storage holds at least `bytes` initialized bytes, and
+    // status is writable. The handle is synchronous, so nothing is written later.
     nt_result(unsafe { NtSetInformationFile(file.as_raw_handle(), &mut status, ptr.cast(), bytes as u32, 10) })?;
     file.sync_all()?; Ok(())
 }
@@ -259,6 +273,7 @@ fn finish_delete(dir: &Directory, receipts: &Directory, side: &str, claim: &mut 
 }
 fn delete(file: &File) -> io::Result<()> {
     let disposition: u8 = 1;
+    // SAFETY: file is open; the class reads one BOOLEAN byte from disposition.
     if unsafe { SetFileInformationByHandle(file.as_raw_handle(), 4, (&disposition as *const u8).cast(), 1) } == 0 { return Err(io::Error::last_os_error()); }
     Ok(())
 }
@@ -490,6 +505,7 @@ assert str(pathlib.Path(args['--receipt']).resolve())==args['--receipt']
         unsafe extern "system" { fn GetShortPathNameW(long: *const u16, short: *mut u16, size: u32) -> u32; }
         let mut long: Vec<_> = path.as_os_str().encode_wide().collect(); long.push(0);
         let mut out = vec![0u16; 32768];
+        // SAFETY: long is NUL-terminated; out is writable for the length passed.
         let n = unsafe { GetShortPathNameW(long.as_ptr(), out.as_mut_ptr(), out.len() as u32) };
         assert!(n > 0 && (n as usize) < out.len(), "{}", io::Error::last_os_error());
         PathBuf::from(OsString::from_wide(&out[..n as usize]))
@@ -546,6 +562,8 @@ assert str(pathlib.Path(args['--receipt']).resolve())==args['--receipt']
         for value in [0, (substitute.len()*2) as u16, ((substitute.len()+1)*2) as u16, (print.len()*2) as u16] { data.extend_from_slice(&value.to_le_bytes()); }
         for value in substitute.into_iter().chain([0]).chain(print).chain([0]) { data.extend_from_slice(&value.to_le_bytes()); }
         let mut returned = 0;
+        // SAFETY: file is open and synchronous; data is readable for the length
+        // passed, returned is writable, and there is no output buffer.
         assert_ne!(unsafe { DeviceIoControl(file.as_raw_handle(), 0x900a4, data.as_ptr().cast(), data.len() as u32, std::ptr::null_mut(), 0, &mut returned, std::ptr::null_mut()) }, 0, "{}", io::Error::last_os_error());
     }
     #[test]

@@ -552,6 +552,7 @@ fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
         let from = CString::new(from.as_os_str().as_bytes()).map_err(|_| invalid("NUL path"))?;
         let to = CString::new(to.as_os_str().as_bytes()).map_err(|_| invalid("NUL path"))?;
         // AT_FDCWD and RENAME_NOREPLACE; unsupported kernels fail closed.
+        // SAFETY: both CStrings are NUL-terminated and outlive the call.
         if unsafe { renameat2(-100, from.as_ptr(), -100, to.as_ptr(), 1) } != 0 { return Err(io::Error::last_os_error()); } Ok(())
     }
     #[cfg(not(any(target_os = "linux", windows)))] { let _ = (from, to); Err(invalid("native safe rename unavailable")) }
