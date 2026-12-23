@@ -742,6 +742,8 @@ impl FailedAttempt {
 enum LoaderMsg {
     Ready(PreparedTrack, Option<FirstLiveProvenance>),
     Upgrade(PreparedTrack, Option<FirstLiveProvenance>),
+    // A path/index can repeat after a revoke or a playlist wrap.
+    Extend { previous: Weak<Pcm>, track: PreparedTrack, first: bool },
     Failed {
         index: usize,
         path: PathBuf,
@@ -1248,7 +1250,7 @@ impl FutureUpdate {
 /// Replacement sources must use occurrence indexes unique across this engine's
 /// lifetime. Hosts must reconcile pending old events by index; paths can repeat.
 pub struct PreparedSourceReplacement {
-    activate: SyncSender<EngineOptions>,
+    activate: SyncSender<(EngineOptions, bool)>,
     shutdown: Arc<AtomicBool>,
     rx: Receiver<LoaderMsg>,
     permit_tx: SyncSender<()>,
@@ -1263,8 +1265,13 @@ impl PreparedSourceReplacement {
         let flag = shutdown.clone();
         let join = thread::Builder::new().name("funkot-replacement".into())
             .stack_size(8 * 1024 * 1024).spawn(move || {
-                if let Ok(options) = start.recv() {
-                    loader_main_mode(options, source, tx, permit_rx, flag, false);
+                if let Ok((options, forward)) = start.recv() {
+                    if forward {
+                        stream_remaining(&options, source, &tx, &permit_rx, &flag);
+                        send_msg(&tx, LoaderMsg::Exhausted, &flag);
+                    } else {
+                        loader_main_mode(options, source, tx, permit_rx, flag, false);
+                    }
                 }
             }).map_err(|e| Error::Engine(format!("spawn replacement loader: {e}")))?;
         Ok(Self { activate, shutdown, rx, permit_tx, join })
@@ -1391,7 +1398,14 @@ impl Engine {
         let join = thread::Builder::new()
             .name("funkot-loader".into())
             .stack_size(8 * 1024 * 1024)
-            .spawn(move || loader_main(opts, source, msg_tx, permit_rx, shutdown_flag))
+            .spawn(move || {
+                if stream_forward(&opts, retain_history)
+                {
+                    forward_loader(opts, source, msg_tx, permit_rx, shutdown_flag);
+                } else {
+                    loader_main(opts, source, msg_tx, permit_rx, shutdown_flag);
+                }
+            })
             .map_err(|e| Error::Engine(format!("spawn loader: {e}")))?;
 
         let (manual_tx, manual_work_rx) = mpsc::sync_channel(1);
@@ -1709,7 +1723,7 @@ impl Engine {
         for _ in 0..(2 + self.prefetch_depth() + usize::from(self.third_permit_armed)).saturating_sub(occupied) {
             self.release_permit();
         }
-        let _ = activate.try_send(self.options.clone());
+        let _ = activate.try_send((self.options.clone(), stream_forward(&self.options, self.retain_history)));
         retired
     }
 
@@ -2821,15 +2835,17 @@ impl Engine {
                         retire_prepared(track);
                     }
                 }
+                Ok(LoaderMsg::Extend { previous, track, first }) => {
+                    self.apply_matching_upgrade(track, None, Some(previous), first);
+                }
                 Ok(LoaderMsg::Upgrade(track, provenance)) => {
                     self.apply_upgrade(track, provenance);
                 }
                 Ok(LoaderMsg::Failed { index, path, message, attempt }) => {
                     let permit = attempt.permit();
                     if let FailedAttempt::AfterPreview(preview) = attempt {
-                        if self.failed_preview.is_empty() {
-                            self.failed_preview = preview;
-                        }
+                        self.failed_preview.retain(|pcm| pcm.strong_count() != 0);
+                        self.failed_preview.extend(preview.into_iter().filter(|pcm| pcm.strong_count() != 0));
                     }
                     self.pending_events
                         .push(EngineEvent::TrackFailed { index, path, message });
@@ -2856,9 +2872,18 @@ impl Engine {
     }
 
     fn apply_upgrade(&mut self, track: PreparedTrack, provenance: Option<FirstLiveProvenance>) {
+        self.apply_matching_upgrade(track, provenance, None, true);
+    }
+
+    fn apply_matching_upgrade(&mut self, track: PreparedTrack, provenance: Option<FirstLiveProvenance>,
+        previous: Option<Weak<Pcm>>, first: bool) {
+        let matches = |candidate: &PreparedTrack| {
+            previous.as_ref().is_none_or(|pcm| std::ptr::eq(pcm.as_ptr(), Arc::as_ptr(&candidate.samples)))
+                && candidate.path == track.path && candidate.playlist_index == track.playlist_index
+        };
         let active_allowed = self.active.as_ref().is_some_and(|deck| {
             first_live::upgrade_allowed(
-                deck.track.path == track.path && deck.track.playlist_index == track.playlist_index,
+                matches(&deck.track),
                 deck.track.preview,
                 deck.track.head_only,
                 self.target_failed(&deck.track.samples),
@@ -2889,7 +2914,7 @@ impl Engine {
                 self.first_live_evidence = Some(provenance.evidence);
                 self.first_live_recipe = Some(provenance.recipe);
             }
-            if full {
+            if full && first {
                 self.first_live_full_adopted = true;
                 self.replay_upgrade_pending = false;
             }
@@ -2908,7 +2933,7 @@ impl Engine {
 
         let next_allowed = self.next_track.as_ref().is_some_and(|next| {
             first_live::upgrade_allowed(
-                next.path == track.path && next.playlist_index == track.playlist_index,
+                matches(next),
                 next.preview,
                 next.head_only,
                 self.target_failed(&next.samples),
@@ -2924,7 +2949,7 @@ impl Engine {
                 self.pending_first_live_provenance = Some(provenance);
                 self.queued_first_live_upgrade_frame = Some(self.render_frame);
             }
-            if full {
+            if full && first {
                 self.first_live_full_adopted = true;
                 self.replay_upgrade_pending = false;
             }
@@ -3557,6 +3582,134 @@ impl TrackSource for PlaylistSource {
     }
 }
 
+fn stream_forward(options: &EngineOptions, retain_history: bool) -> bool {
+    !retain_history && !options.capture_first_live_provenance && options.head_only_secs.is_none()
+        && matches!(options.pitch_mode, crate::PitchMode::Preserve)
+}
+
+// Only the first occurrence needs a second worker. The source stays on
+// the loader thread and cannot advance until the first publication succeeds.
+// Scoped joining also fences Exhausted behind the final first-track upgrade.
+fn forward_loader(
+    options: EngineOptions,
+    mut source: Box<dyn TrackSource>,
+    tx: SyncSender<LoaderMsg>,
+    permits: Receiver<()>,
+    shutdown: Arc<AtomicBool>,
+) {
+    if !wait_permit(&permits, &shutdown) { return; }
+    let Some((index, path, decoded)) = source.next_with_audio() else {
+        send_msg(&tx, LoaderMsg::Exhausted, &shutdown);
+        return;
+    };
+    thread::scope(|scope| {
+        let (gate, ready) = mpsc::sync_channel(1);
+        let (input, receive) = mpsc::sync_channel(1);
+        let path = &path;
+        let (opts, out, stop) = (&options, &tx, &shutdown);
+        let worker = thread::Builder::new().name("funkot-first".into()).stack_size(8 * 1024 * 1024)
+            .spawn_scoped(scope, move || {
+                let Ok(decoded) = receive.recv() else { return false; };
+                let mut gate = Some(gate);
+                let mut last = None;
+                prepare_live(opts, path, index, stop, decoded, |msg| {
+                    let msg = match msg {
+                        LoaderMsg::Ready(track, None) => {
+                            last = Some(Arc::downgrade(&track.samples));
+                            LoaderMsg::Ready(track, None)
+                        }
+                        LoaderMsg::Upgrade(track, None) => {
+                            let previous = last.replace(Arc::downgrade(&track.samples)).expect("published preview");
+                            LoaderMsg::Extend { previous, track, first: true }
+                        }
+                        other => other,
+                    };
+                    if !send_msg(out, msg, stop) { return false; }
+                    if let Some(signal) = gate.take() { let _ = signal.send(()); }
+                    true
+                })
+            });
+        if let Err(err) = worker {
+            warn!("preparing first track serially: {err}");
+            if !prepare_first_live(opts, path, index, out, stop, decoded) { return; }
+        } else if input.send(decoded).is_err() || ready.recv().is_err() {
+            return;
+        }
+        stream_remaining(opts, source, out, &permits, stop);
+    });
+    send_msg(&tx, LoaderMsg::Exhausted, &shutdown);
+}
+
+fn stream_remaining(
+    options: &EngineOptions, mut source: Box<dyn TrackSource>, tx: &SyncSender<LoaderMsg>,
+    permits: &Receiver<()>, shutdown: &AtomicBool,
+) {
+    while wait_permit(permits, shutdown) {
+        let Some((index, path, decoded)) = source.next_with_audio() else { break };
+        if !stream_next(options, &path, index, tx, shutdown, decoded) { return; }
+    }
+}
+
+// Render once on the full track grid. Publish the intro plus fade before
+// completing the outro. Grow the runway geometrically on slower devices.
+fn stream_next(
+    options: &EngineOptions, path: &Path, index: usize, tx: &SyncSender<LoaderMsg>,
+    shutdown: &AtomicBool, decoded: Option<decode::AudioBuffer>,
+) -> bool {
+    let mut sent: Vec<Weak<Pcm>> = Vec::new();
+    let result = (|| -> Result<PreparedTrack> {
+        let buffer = match decoded {
+            Some(pcm) => pcm,
+            None => decode::decode_file_bounded(path, None, Some(shutdown))?,
+        };
+        let analysis = cache::get_or_analyze(path, &options.cache_dir, &buffer)?;
+        let initial = FirstLivePreparation::from_analysis(&analysis);
+        let (rate, frames) = (buffer.sample_rate, buffer.frames);
+        let hz = options.output_sample_rate;
+        let mut runway = bar_to_frames(initial.intro_bars.saturating_add(options.fade_bars.max(1)),
+            options.bar_frames()).max(declick_frames(hz));
+        let start = std::time::Instant::now();
+        let mut progress = |samples: &[f32], total: usize| {
+            if shutdown.load(Ordering::Relaxed) || sent.last().is_some_and(|pcm| pcm.strong_count() == 0) {
+                return Err(Error::Engine("cancelled".into()));
+            }
+            let first = (initial.first_downbeat as f64 * position_scale(frames, total as u64)).round() as u64;
+            let ready = (samples.len() / 2) as u64;
+            if ready < first.saturating_add(runway) { return Ok(()); }
+            let mut preview = pack_rendered(options, path, index, &initial, rate, frames,
+                initial.intro_bpm(), true, false, samples.to_vec(), total as u64)?;
+            // Use the same kick/hat refinement as the completed track before
+            // publishing the intro as a transition target.
+            preview.first_downbeat_out = refine_output_downbeat(
+                samples, hz, first, options.bar_frames() / f64::from(BEATS_PER_BAR),
+            ).min(ready - 1);
+            let weak = Arc::downgrade(&preview.samples);
+            let msg = match sent.last() {
+                Some(previous) => LoaderMsg::Extend { previous: previous.clone(), track: preview, first: false },
+                None => LoaderMsg::Ready(preview, None),
+            };
+            if !send_msg(tx, msg, shutdown) { return Err(Error::Engine("cancelled".into())); }
+            sent.push(weak);
+            let estimated = start.elapsed().as_secs_f64() * total as f64 / ready as f64;
+            runway = if (ready - first) as f64 > estimated * f64::from(hz) * FIRST_LIVE_BRIDGE_TIME_MARGIN {
+                u64::MAX
+            } else { runway.saturating_mul(2) };
+            Ok(())
+        };
+        prepare_with_progress(options, path, index, buffer, &initial, false, false, Some(&mut progress))
+    })();
+    let msg = match result {
+        Ok(track) => match sent.pop() {
+            Some(previous) => LoaderMsg::Extend { previous, track, first: false },
+            None => LoaderMsg::Ready(track, None),
+        },
+        Err(_) if sent.last().is_some_and(|pcm| pcm.strong_count() == 0) => return true,
+        Err(err) => LoaderMsg::Failed { index, path: path.to_owned(), message: err.to_string(),
+            attempt: preview_failure(sent) },
+    };
+    send_msg(tx, msg, shutdown)
+}
+
 fn loader_main(
     options: EngineOptions,
     source: Box<dyn TrackSource>,
@@ -3795,6 +3948,17 @@ fn prepare_first_live(
     shutdown: &AtomicBool,
     decoded: Option<decode::AudioBuffer>,
 ) -> bool {
+    prepare_live(options, path, index, shutdown, decoded, |msg| send_msg(tx, msg, shutdown))
+}
+
+fn prepare_live(
+    options: &EngineOptions,
+    path: &Path,
+    index: usize,
+    shutdown: &AtomicBool,
+    decoded: Option<decode::AudioBuffer>,
+    mut send: impl FnMut(LoaderMsg) -> bool,
+) -> bool {
     let capture_provenance = options.capture_first_live_provenance;
     let mut preview_prepared_sha256 = None;
     let mut early = None;
@@ -3826,7 +3990,7 @@ fn prepare_first_live(
             let track = pack_rendered(options, path, index, &initial, rate, frames,
                 initial.intro_bpm(), true, false, samples.to_vec(), total as u64)?;
             let weak = Arc::downgrade(&track.samples);
-            if !send_msg(tx, LoaderMsg::Ready(track, None), shutdown) {
+            if !send(LoaderMsg::Ready(track, None)) {
                 return Err(Error::Engine("cancelled".into()));
             }
             previews.push(weak);
@@ -3845,7 +4009,7 @@ fn prepare_first_live(
         } else {
             LoaderMsg::Upgrade(preview, None)
         };
-        if !send_msg(tx, msg, shutdown) {
+        if !send(msg) {
             return Err(Error::Engine("cancelled".into()));
         }
         previews.push(pcm);
@@ -3868,16 +4032,12 @@ fn prepare_first_live(
             if shutdown.load(Ordering::SeqCst) {
                 return false;
             }
-            return send_msg(
-                tx,
-                LoaderMsg::Failed {
+            return send(LoaderMsg::Failed {
                     index,
                     path: path.to_path_buf(),
                     message: e.to_string(),
                     attempt: preview_failure(previews),
-                },
-                shutdown,
-            );
+                });
         }
     };
     if shutdown.load(Ordering::SeqCst) {
@@ -3897,10 +4057,10 @@ fn prepare_first_live(
             samples: buffer.samples[..head_frames as usize * 2].to_vec(),
         };
         if let Err(e) = publish(head, Some(&buffer)) {
-            return send_msg(tx, LoaderMsg::Failed {
+            return send(LoaderMsg::Failed {
                 index, path: path.to_path_buf(), message: e.to_string(),
                 attempt: preview_failure(previews),
-            }, shutdown);
+            });
         }
     }
     let mut post_preview_failure = None;
@@ -3924,7 +4084,7 @@ fn prepare_first_live(
             match finish_prepare(options, path, index, bridge, &initial_analysis, true, false) {
                 Ok(bridge) => {
                     previews.push(Arc::downgrade(&bridge.samples));
-                    if !send_msg(tx, LoaderMsg::Upgrade(bridge, None), shutdown) {
+                    if !send(LoaderMsg::Upgrade(bridge, None)) {
                         return false;
                     }
                 }
@@ -3936,10 +4096,10 @@ fn prepare_first_live(
     } else {
         match cache::get_cached_or_provisional(path, &options.cache_dir, &buffer) {
             Ok(value) => value,
-            Err(e) => return send_msg(tx, LoaderMsg::Failed {
+            Err(e) => return send(LoaderMsg::Failed {
                 index, path: path.to_path_buf(), message: e.to_string(),
                 attempt: FailedAttempt::BeforeReady,
-            }, shutdown),
+            }),
         }
     };
     let initial_analysis = FirstLivePreparation::from_analysis(&analysis);
@@ -3952,16 +4112,12 @@ fn prepare_first_live(
         match cache::get_or_analyze(path, &options.cache_dir, &buffer) {
             Ok(a) => a,
             Err(e) => {
-                return send_msg(
-                    tx,
-                    LoaderMsg::Failed {
+                return send(LoaderMsg::Failed {
                         index,
                         path: path.to_path_buf(),
                         message: e.to_string(),
                         attempt: post_preview_failure.clone().unwrap_or(FailedAttempt::BeforeReady),
-                    },
-                    shutdown,
-                );
+                    });
             }
         }
     } else {
@@ -3981,16 +4137,12 @@ fn prepare_first_live(
         if capture_provenance { None } else { Some(&mut check) }) {
         Ok(t) => t,
         Err(e) => {
-            return send_msg(
-                tx,
-                LoaderMsg::Failed {
+            return send(LoaderMsg::Failed {
                     index,
                     path: path.to_path_buf(),
                     message: e.to_string(),
                     attempt: post_preview_failure.clone().unwrap_or(FailedAttempt::BeforeReady),
-                },
-                shutdown,
-            );
+                });
         }
     };
 
@@ -4011,7 +4163,7 @@ fn prepare_first_live(
     } else {
         LoaderMsg::Ready(full, provenance)
     };
-    send_msg(tx, msg, shutdown)
+    send(msg)
 }
 
 fn hash_f32_samples(hash: &mut Sha256, samples: &[f32]) {
@@ -4834,7 +4986,7 @@ mod tests {
     }
 
     fn future_replacement(tracks: Vec<PreparedTrack>) -> PreparedSourceReplacement {
-        let (activate, start) = mpsc::sync_channel::<EngineOptions>(1);
+        let (activate, start) = mpsc::sync_channel::<(EngineOptions, bool)>(1);
         let (tx, rx) = mpsc::sync_channel(1);
         let (permit_tx, permit_rx) = mpsc::sync_channel(3 + HEAD_ONLY_PREFETCH);
         let shutdown = Arc::new(AtomicBool::new(false));
@@ -6045,6 +6197,72 @@ mod tests {
     }
 
     #[test]
+    fn forward_loader_admits_next_while_first_preview_is_still_queued() {
+        struct Pair(PathBuf, mpsc::Sender<usize>, usize);
+        impl TrackSource for Pair {
+            fn next(&mut self) -> Option<(usize, PathBuf)> {
+                let index = self.2;
+                self.2 += 1;
+                self.1.send(index).unwrap();
+                (index < 2).then(|| (index, self.0.clone()))
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pair.wav");
+        let pcm = crate::testutil::synth_track(180.0, 8, 32, 8, 8_000);
+        crate::testutil::write_wav(&path, &pcm).unwrap();
+        let options = EngineOptions { output_sample_rate: 8_000, cache_dir: dir.path().join("cache"),
+            capture_first_live_provenance: false, ..Default::default() };
+        cache::fill_missing(&path, &options.cache_dir, &pcm).unwrap();
+        let (admit, seen) = mpsc::channel();
+        let engine = Engine::new_forward_only(options, Box::new(Pair(path, admit, 0))).unwrap();
+        // The one-message queue remains full until both requests are observed.
+        // A serial producer would block trying to send the first upgrade.
+        for index in 0..2 {
+            assert_eq!(seen.recv_timeout(Duration::from_secs(10)).unwrap(), index);
+        }
+        assert!(matches!(engine.loader_rx.try_recv(), Ok(LoaderMsg::Ready(t, None))
+            if t.playlist_index == 0 && t.preview));
+        assert!(seen.try_recv().is_err());
+    }
+
+    #[test]
+    fn repeated_track_extensions_follow_their_own_pcm() {
+        let active = upgrade_test_track("repeat.wav", 32, 0.25, 1.0, true);
+        let next = upgrade_test_track("repeat.wav", 32, 0.5, 1.0, true);
+        let mut engine = Engine::from_prepared(EngineOptions::default(), vec![active.clone(), next.clone()]).unwrap();
+        let full = upgrade_test_track("repeat.wav", 128, 0.75, 1.0, false);
+        engine.apply_matching_upgrade(full.clone(), None, Some(Arc::downgrade(&next.samples)), false);
+        assert!(Arc::ptr_eq(&engine.active.as_ref().unwrap().track.samples, &active.samples));
+        assert!(Arc::ptr_eq(&engine.next_track.as_ref().unwrap().samples, &full.samples));
+        engine.next_track = Some(upgrade_test_track("repeat.wav", 32, 0.1, 1.0, true));
+        engine.apply_matching_upgrade(full, None, Some(Arc::downgrade(&next.samples)), false);
+        assert!(engine.next_track.as_ref().unwrap().preview);
+    }
+
+    #[test]
+    fn next_render_publishes_playable_intro_before_complete_pcm() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("next.wav");
+        let buffer = crate::testutil::synth_track(180.0, 8, 32, 8, 8_000);
+        crate::testutil::write_wav(&path, &buffer).unwrap();
+        let options = EngineOptions { output_sample_rate: 8_000, cache_dir: dir.path().join("cache"),
+            capture_first_live_provenance: false, ..Default::default() };
+        let (tx, rx) = mpsc::sync_channel(16);
+        assert!(stream_next(&options, &path, 1, &tx, &AtomicBool::new(false), Some(buffer)));
+        let LoaderMsg::Ready(mut track, None) = rx.try_recv().unwrap() else { panic!() };
+        assert!(track.preview && track.frames > track.first_downbeat_out);
+        for msg in rx.try_iter() {
+            let LoaderMsg::Extend { previous, track: longer, first: false } = msg else { panic!() };
+            assert!(Arc::ptr_eq(&previous.upgrade().unwrap(), &track.samples));
+            assert!(longer.frames > track.frames);
+            assert_eq!(longer.first_downbeat_out, track.first_downbeat_out);
+            track = longer;
+        }
+        assert!(!track.preview);
+    }
+
+    #[test]
     fn streamed_preview_failure_covers_every_published_buffer() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("stream.wav");
@@ -7183,6 +7401,7 @@ mod tests {
                     break;
                 }
                 Ok(LoaderMsg::Failed { message, .. }) => panic!("prepare failed: {message}"),
+                Ok(LoaderMsg::Extend { .. }) => panic!("unexpected forward-only upgrade"),
                 Ok(LoaderMsg::Exhausted) => panic!("unexpected Exhausted"),
                 Err(e) => panic!("recv: {e}"),
             }
@@ -7844,7 +8063,7 @@ mod natural_handoff_tests {
     }
 
     fn controlled_replacement() -> (PreparedSourceReplacement, SyncSender<LoaderMsg>) {
-        let (activate, start) = mpsc::sync_channel::<EngineOptions>(1);
+        let (activate, start) = mpsc::sync_channel::<(EngineOptions, bool)>(1);
         let (tx, rx) = mpsc::sync_channel(1);
         let (permit_tx, _permit_rx) = mpsc::sync_channel(3 + HEAD_ONLY_PREFETCH);
         let shutdown = Arc::new(AtomicBool::new(false));
