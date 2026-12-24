@@ -326,6 +326,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p funkot-core --release --lib owned_wav::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p funkot-core --release --test source_attribution
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p funkot-cli --release --lib wav_write::
 
   dependency-policy:

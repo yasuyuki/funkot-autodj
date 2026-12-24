@@ -18,6 +18,8 @@ fn main() {
     for name in ["PATH", "GIT_DIR", "GIT_WORK_TREE"] {
         println!("cargo:rerun-if-env-changed={name}");
     }
+    // Absolute paths also tell copies of this checkout apart: a copy that shares a target directory
+    // builds its own bytes even when its files are older (tests/source_attribution.rs).
     println!("cargo:rerun-if-changed={}", root.join(".git").display());
     println!("cargo:rerun-if-changed={}", root.join("funkot-core").display());
     println!("cargo:rerun-if-changed={}", root.join("Cargo.toml").display());
