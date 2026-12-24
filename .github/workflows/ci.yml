@@ -202,7 +202,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/cache@v5
+      - uses: actions/cache@v6
         id: kani-cache
         with:
           path: /tmp/transition-kani-image.tar
@@ -238,7 +238,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - uses: actions/cache@v5
+      - uses: actions/cache@v6
         with:
           path: ~/.cache/funkot-verification
           key: tlc-1.7.4-936a2620
@@ -265,7 +265,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - uses: actions/cache@v5
+      - uses: actions/cache@v6
         with:
           path: ~/.cache/funkot-verification
           key: tlc-1.7.4-936a2620
@@ -289,7 +289,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # Bindgen loads libclang.dll and reads Clang's own headers.
-      - uses: actions/cache@v5
+      - uses: actions/cache@v6
         id: libclang
         with:
           path: |
