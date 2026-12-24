@@ -14,7 +14,7 @@ WORKFLOW = Path(__file__).resolve().parents[1] / '.github/workflows/ci.yml'
 class ScheduleGate(unittest.TestCase):
     def test_schedule_age_and_manual_audit_selection(self):
         workflow = WORKFLOW.read_text()
-        gate = workflow.split('  gate:', 1)[1].split('  test:', 1)[0]
+        gate = workflow.split('  gate:', 1)[1].split('  workspace-tests:', 1)[0]
         script = textwrap.dedent(re.search(r'        run: \|\n((?:          .*\n|\n)+)', gate)[1])
         for old in (False, True):
             with tempfile.TemporaryDirectory() as scratch:
@@ -49,7 +49,7 @@ class ScheduleGate(unittest.TestCase):
         self.assertNotIn('continue-on-error', audit)
         self.assertNotRegex(audit, r'cargo (build|test)|dev\.sh|cross-build')
         self.assertIn('python3 scripts/test-ci-gate.py', audit)
-        for name in ('test', 'windows-cache', 'package'):
+        for name in ('workspace-tests', 'source-attribution', 'engine-mutations', 'test', 'windows-cache', 'package'):
             self.assertIn("needs.gate.outputs.run == 'true'", jobs[name])
             self.assertRegex(jobs[name], r'needs: \[gate[,\]]')
         self.assertIn('dependency-policy]', jobs['package'])
@@ -71,7 +71,7 @@ class ScheduleGate(unittest.TestCase):
                 self.assertEqual(versions, [version])
         workflow = WORKFLOW.read_text()
         self.assertNotIn('RUST_VERSION', workflow)
-        gate = workflow.split('  gate:', 1)[1].split('  test:', 1)[0]
+        gate = workflow.split('  gate:', 1)[1].split('  workspace-tests:', 1)[0]
         self.assertIn('rust-toolchain.toml', gate)
         toolchains = re.findall(r'toolchain:\s*"([^"]+)"', workflow)
         self.assertGreaterEqual(len(toolchains), 3)
