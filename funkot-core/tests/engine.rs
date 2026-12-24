@@ -589,8 +589,9 @@ fn nav_jump_next_intro_and_restart() {
     let events = engine.poll_events();
     assert!(
         events.iter().any(|e| matches!(e,
-            EngineEvent::TransitionStarted { from, to, entry_frame_out }
-            if from == &path_b && to == &path_b && *entry_frame_out == b_fd
+            EngineEvent::TransitionStarted {
+                from, to, entry_frame_out, navigation: Some(NavAction::RestartCurrent),
+            } if from == &path_b && to == &path_b && *entry_frame_out == b_fd
         )),
         "restart should carry its output downbeat {b_fd} on TransitionStarted, got {events:?}"
     );

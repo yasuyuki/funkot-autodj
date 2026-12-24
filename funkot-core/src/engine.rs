@@ -56,7 +56,14 @@ pub enum NavAction {
 #[derive(Debug, Clone)]
 pub enum EngineEvent {
     TrackStarted { index: usize, path: PathBuf, entry_frame_out: u64 },
-    TransitionStarted { from: PathBuf, to: PathBuf, entry_frame_out: u64 },
+    /// `navigation` is the request this transition carries out, or `None` when
+    /// the engine started it on its own at the outro.
+    TransitionStarted {
+        from: PathBuf,
+        to: PathBuf,
+        entry_frame_out: u64,
+        navigation: Option<NavAction>,
+    },
     TrackFailed { index: usize, path: PathBuf, message: String },
     Finished,
 }
@@ -2679,6 +2686,7 @@ impl Engine {
             from: from_path,
             to: to_path.clone(),
             entry_frame_out: entry,
+            navigation: trace.as_ref().map(|trace| trace.active.action),
         });
         if !same_track {
             self.pending_events.push(EngineEvent::TrackStarted {
@@ -3270,6 +3278,7 @@ impl Engine {
             from: from_path,
             to: to_path.clone(),
             entry_frame_out: admission.entry,
+            navigation: None,
         });
         self.pending_events.push(EngineEvent::TrackStarted {
             index: next_index,
@@ -8165,6 +8174,29 @@ mod natural_handoff_tests {
             }
         }
         panic!("no engine event within {limit} frames");
+    }
+
+    #[test]
+    fn a_transition_names_the_request_it_carries_out() {
+        fn next_transition(engine: &mut Engine) -> (PathBuf, Option<NavAction>) {
+            loop {
+                let (_, events) = render_until_event(engine, 64 * BAR);
+                for event in events {
+                    if let EngineEvent::TransitionStarted { to, navigation, .. } = event {
+                        return (to, navigation);
+                    }
+                }
+            }
+        }
+        let tracks: Vec<_> = (0..3).map(|index| handoff_track(index, 24, 16)).collect();
+        let paths: Vec<_> = tracks.iter().map(|track| track.path.clone()).collect();
+        let mut engine = Engine::from_prepared(handoff_options(), tracks).unwrap();
+        engine.poll_events();
+        render_frames(&mut engine, 2 * BAR);
+        engine.request_nav(NavAction::TransitionToNext);
+        assert_eq!(next_transition(&mut engine), (paths[1].clone(), Some(NavAction::TransitionToNext)));
+        assert_eq!(next_transition(&mut engine), (paths[2].clone(), None),
+            "the following outro transition was not requested");
     }
 
     #[test]
