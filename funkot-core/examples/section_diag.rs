@@ -2,7 +2,7 @@
 //!
 //! Usage (inside the dev container):
 //!   cargo run -p funkot-core --example section_diag --release -- \
-//!     [--cache-dir DIR] [--no-bars] [--new-features] testdata/*.flac
+//!     [--cache-dir DIR] [--no-bars] [--new-features] [--track-structure] testdata/*.flac
 //!
 //! Prints mid/high ratio, RMS, and absolute HF energy per bar for the first
 //! and last ~112 bars of each track, plus current analysis results.
@@ -12,6 +12,8 @@
 //! class) and derived structure signals (SSM novelty / loopiness /
 //! prefix-model distance) next to the legacy columns. `analyze()`'s output
 //! is identical either way — this only adds diagnostic columns.
+//! With `--track-structure`, also prints the tempo regions and phrase
+//! boundaries of the whole track, with the confidence of each.
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -21,11 +23,13 @@ use funkot_core::cache;
 use funkot_core::decode;
 use funkot_core::features::BarFeatures;
 use funkot_core::structure::{self, StructureSignals, DEFAULT_PREFIX_BARS};
+use funkot_core::track_structure::{analyze_structure, TrackStructure};
 
 fn main() {
     let mut cache_dir: Option<PathBuf> = None;
     let mut dump_bars = true;
     let mut new_features = false;
+    let mut track_structure = false;
     let mut files: Vec<PathBuf> = Vec::new();
     let mut args = std::env::args().skip(1).peekable();
     while let Some(arg) = args.next() {
@@ -37,6 +41,8 @@ fn main() {
             dump_bars = false;
         } else if arg == "--new-features" {
             new_features = true;
+        } else if arg == "--track-structure" {
+            track_structure = true;
         } else if arg.starts_with('-') {
             eprintln!("unknown flag: {arg}");
             std::process::exit(2);
@@ -46,7 +52,7 @@ fn main() {
     }
     if files.is_empty() {
         eprintln!(
-            "usage: section_diag [--cache-dir DIR] [--no-bars] [--new-features] <audio-file>..."
+            "usage: section_diag [--cache-dir DIR] [--no-bars] [--new-features] [--track-structure] <audio-file>..."
         );
         std::process::exit(2);
     }
@@ -98,6 +104,17 @@ fn main() {
             }
         }
 
+        if track_structure {
+            let started = Instant::now();
+            match analyze_structure(&buf, &analysis) {
+                Ok(s) => {
+                    println!("  track structure: [{:.3}s]", started.elapsed().as_secs_f64());
+                    print_track_structure(&s, buf.sample_rate);
+                }
+                Err(e) => eprintln!("  track structure failed: {e}"),
+            }
+        }
+
         if dump_bars {
             let t_diag = Instant::now();
             match diagnose_section_bars_ext(&buf, new_features) {
@@ -134,6 +151,34 @@ fn main() {
             }
         }
         println!();
+    }
+}
+
+fn print_track_structure(s: &TrackStructure, sample_rate: u32) {
+    let secs = |frame: u64| frame as f64 / f64::from(sample_rate);
+    println!("  tempo region | from s | bars | bpm | phase confidence");
+    for (i, region) in s.tempo_regions.iter().enumerate() {
+        let bars: Vec<_> = s.bars.iter().filter(|b| b.region == Some(i)).collect();
+        let from = bars.first().map_or(f64::NAN, |b| secs(b.start));
+        println!(
+            "  {i:>2} | {from:>7.2} | {:>3} | {:.2} | {:.2}",
+            bars.len(),
+            region.bpm,
+            region.phase_confidence
+        );
+    }
+    let changing = s.bars.iter().filter(|b| b.region.is_none()).count();
+    println!("  bars while the tempo changes: {changing}");
+    println!("  phrase | from s | first bar | bars | boundary confidence | most similar earlier phrase");
+    for (i, phrase) in s.phrases.iter().enumerate() {
+        let confidence = i.checked_sub(1).map_or("-".into(), |b| format!("{:.2}", s.boundaries[b].confidence));
+        let earlier = phrase.most_similar_earlier.map_or("-".into(), |(k, v)| format!("{k} ({v:.2})"));
+        println!(
+            "  {i:>2} | {:>7.2} | {:>3} | {:>3} | {confidence} | {earlier}",
+            secs(s.bars[phrase.first_bar].start),
+            phrase.first_bar,
+            phrase.bars
+        );
     }
 }
 

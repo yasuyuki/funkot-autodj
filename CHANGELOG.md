@@ -17,6 +17,7 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
+- `track_structure::analyze_structure` finds the bars, tempo regions and phrase boundaries of a whole track, each with a confidence, including tracks that change tempo on the way. `analyze()` does not call it and the cache format is unchanged. `section_diag --track-structure` prints the result.
 - Classification scores (`z` / `z_ratio` / `half_ratio` for head and tail) are kept on `TrackAnalysis::classify_scores`. `CACHE_VERSION` 13 → 14, so existing caches reanalyze. Thresholds and the `is_funkot` verdict are unchanged.
 
 ### Fixed

@@ -10,6 +10,7 @@ pub mod labels;
 pub mod pcm;
 pub mod stretch;
 pub mod structure;
+pub mod track_structure;
 mod alac;
 mod first_live;
 mod manual_navigation;

@@ -124,15 +124,15 @@ fn hann_window(n: usize) -> Vec<f32> {
         .collect()
 }
 
-struct FrameSummary {
-    center: i64,
+pub(crate) struct FrameSummary {
+    pub(crate) center: i64,
     band_power: [f64; N_BANDS],
     chroma_mag: [f64; N_CHROMA],
     tonal_flatness_recip: f64,
     tonal_energy: f64,
     periodicity: f64,
-    low_energy: f64,
-    high_energy: f64,
+    pub(crate) low_energy: f64,
+    pub(crate) high_energy: f64,
 }
 
 fn frame_summaries(window_mono: &[f32], sample_rate: u32) -> Vec<FrameSummary> {
@@ -262,7 +262,28 @@ pub fn bar_features(
         .collect()
 }
 
-fn aggregate_bar(
+/// STFT frames of the whole track. Mono is mixed down a chunk at a time, so
+/// the only allocation that grows with the track is one summary per hop.
+pub(crate) fn track_frame_summaries(buffer: &crate::decode::AudioBuffer) -> Vec<FrameSummary> {
+    const CHUNK_FRAMES: usize = 1024;
+    let mut out: Vec<FrameSummary> = Vec::new();
+    let mut start = 0u64;
+    loop {
+        let mono = buffer.mono_range(start, ((CHUNK_FRAMES - 1) * STFT_HOP + N_FFT) as u64);
+        let chunk = frame_summaries(&mono, buffer.sample_rate);
+        let n = chunk.len();
+        out.extend(chunk.into_iter().map(|f| FrameSummary {
+            center: f.center + start as i64,
+            ..f
+        }));
+        if n < CHUNK_FRAMES {
+            return out;
+        }
+        start += (CHUNK_FRAMES * STFT_HOP) as u64;
+    }
+}
+
+pub(crate) fn aggregate_bar(
     frames: &[FrameSummary],
     local_start: i64,
     local_end: i64,
@@ -278,10 +299,9 @@ fn aggregate_bar(
     let mut rhythm_high = [0.0f64; N_RHYTHM_SLOTS];
     let bar_len = (local_end - local_start).max(1) as f64;
 
-    for (i, f) in frames.iter().enumerate() {
-        if f.center < local_start || f.center >= local_end {
-            continue;
-        }
+    let first = frames.partition_point(|f| f.center < local_start);
+    let end = frames.partition_point(|f| f.center < local_end);
+    for (i, f) in frames.iter().enumerate().take(end).skip(first) {
         n += 1;
         for b in 0..N_BANDS {
             band_power_sum[b] += f.band_power[b];
