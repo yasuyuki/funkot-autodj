@@ -2425,12 +2425,7 @@ impl Engine {
 
     fn push_front_next(&mut self, track: PreparedTrack) {
         if let Some(displaced) = self.next_track.replace(track) {
-            if self.prefetch_depth() == 0 {
-                self.release_permit();
-                retire_prepared(displaced);
-            } else {
-                self.head_queue.push_front(displaced);
-            }
+            self.head_queue.push_front(displaced);
         }
     }
 
@@ -3298,14 +3293,10 @@ impl Engine {
                     if self.next_track.is_none() {
                         self.next_track = Some(track);
                         self.kick_phase_align_if_needed();
-                    } else if self.head_queue.len() < self.prefetch_depth() {
-                        self.head_queue.push_back(track);
                     } else {
-                        warn!(
-                            "dropping surplus prepared track '{}' (next already queued)",
-                            track.path.display()
-                        );
-                        retire_prepared(track);
+                        // Permits bound this queue. While history is empty, its
+                        // permit can deliver one track more than `prefetch_depth`.
+                        self.head_queue.push_back(track);
                     }
                 }
                 Ok(LoaderMsg::Extend {
@@ -3423,7 +3414,8 @@ impl Engine {
             return;
         }
 
-        let next_allowed = self.next_track.as_ref().is_some_and(|next| {
+        let mut queued = self.next_track.iter().chain(&self.head_queue);
+        let queued_target = queued.position(|next| {
             first_live::upgrade_allowed(
                 matches(next),
                 next.preview,
@@ -3433,8 +3425,9 @@ impl Engine {
                 !track.head_only && track.frames > next.frames,
             )
         });
-        if next_allowed {
-            let next = self.next_track.as_mut().expect("allowed queued track");
+        if let Some(position) = queued_target {
+            let mut queued = self.next_track.iter_mut().chain(&mut self.head_queue);
+            let next = queued.nth(position).expect("allowed queued track");
             let full = !track.preview;
             let old = std::mem::replace(next, track);
             if let Some(provenance) = provenance {
