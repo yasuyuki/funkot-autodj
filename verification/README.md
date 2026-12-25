@@ -286,7 +286,7 @@ stateDiagram-v2
 
 The model distinguishes two occurrence keys and independent preview/full PCM
 identities. Three initial-source preparation attempts exercise normal current/next/history
-capacity and the surplus/backpressure case. The replacement has one fresh
+capacity and a track that waits behind the next one. The replacement has one fresh
 occurrence, matching its engine-lifetime index uniqueness contract. Each source
 then polls exhaustion; this does not cover longer replacement queues. Initial-source attempts may reuse their
 path/index as a looping PlaylistSource does; the replacement uses a fresh key.
@@ -403,28 +403,30 @@ python3 -B verification/check_manual_navigation.py --model hand-off
 | `auto_handoff/AutoHandoff.tla` | How the playing track hands over by itself: the outro wait, a queue frozen by a future update, the phase worker, solo starts, and tracks that arrive as growing previews | [hand-off](auto_handoff/chart.mmd), [beat alignment](auto_handoff/alignment.mmd) |
 | `preparation_slots/PreparationSlots.tla` | Which prepared tracks the engine holds and how many more it lets the loader prepare | [with history](preparation_slots/chart.mmd), [forward-only](preparation_slots/forward.mmd) |
 
-The committed `AutoHandoff.cfg` and `PreparationSlots.cfg` describe the product,
-which breaks two rules in each model:
+The committed `AutoHandoff.cfg` and `PreparationSlots.cfg` describe the product.
+Every rule of `PreparationSlots` holds. The product breaks two rules of `AutoHandoff`:
 
 | Issue | Rules | Repair that the model accepts |
 |---|---|---|
 | [#103](https://github.com/yasuyuki/funkot-autodj/issues/103) | `FadeStartsOnBar`, `FadePlansRemainingBars` | `WaitAfterUpgrade = TRUE` |
-| [#102](https://github.com/yasuyuki/funkot-autodj/issues/102) | `NoPreparedTrackDiscarded`, `NextSlotIsRefilled` | `QueueSurplus = TRUE` |
 
 The command requires those counterexamples, requires every other rule to hold,
 and requires every rule to hold with the repair. A product fix therefore flips
-the constant and removes its `KNOWN_FINDINGS` entry in the same change. The
-forward-only engine keeps every slot rule. Variants that undo the fixes of #49,
-#50 and #51, and one that keeps the forward-only loan, must each fail.
+the constant and removes its `KNOWN_FINDINGS` entry in the same change. Variants
+that undo the fixes of #49, #50, #51 and #102, and one that keeps the
+forward-only loan, must each fail.
+
+`head_queue` has no limit of its own in the product. The model keeps one track
+there and sets `dropped` when a second arrives, so the passing check also shows
+that permits never let more than one track wait behind the next one.
 
 A half bar is the smallest step of `AutoHandoff`, and an outro has three bars.
 Manual fades and the revocation of the next track are single steps there;
 `ManualNavigation.tla` covers how a manual plan is accepted. The model leaves out
 a fade longer than the next track's body, preparation failures and `stop`.
 `PreparationSlots` leaves out head-only prefetch and previews, which use no extra
-slot. It also treats draining the loader and starting a waiting track as one step.
-In the product a second `Ready` can arrive between the two `drain_loader` calls
-of one `render`, only if the loader's 50 ms retry falls there.
+slot. Native regressions check that a growing preview behind the next track
+receives its `Extend`.
 
 After changing a model, redraw its charts with `/statechart`: `Chart.cfg` with
 `view.mjs` gives `chart.mmd`, `AlignmentChart.cfg` with `alignment-view.mjs`

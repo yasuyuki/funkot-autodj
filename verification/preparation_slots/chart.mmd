@@ -3,19 +3,13 @@ title: "Prepared tracks held by the engine"
 ---
 stateDiagram-v2
   state "Legend" as legend {
-    lg0: lost
-    lg1: fade
-    lg2: one
-    lg3: edge
-    lg4: Breaks NoPreparedTrackDiscarded
-    lg5: Path to the NoPreparedTrackDiscarded bug
+    lg0: fade
+    lg1: one
+    lg2: edge
   }
-  class lg0 orange
-  class lg1 purple
-  class lg2 blue
-  class lg3 tan
-  class lg4 breaks
-  class lg5 bugPath
+  class lg0 purple
+  class lg1 blue
+  class lg2 tan
   s0: Nothing playing
   s1: One track, next not ready
   s2: Crossfade, next not ready
@@ -24,15 +18,16 @@ stateDiagram-v2
   s5: One track, previous kept, next not ready
   s6: Crossfade, previous kept, next not ready
   s7: One track, previous kept, next ready
-  s8: A prepared track is lost
+  s8: One track, next two ready
   s9: Crossfade, previous kept, next ready
-  s10: Every track played
+  s10: Crossfade, next two ready
+  s11: Every track played
   [*] --> s0
-  s0 --> s0: the loader takes a slot or the loader finishes a track or a prepared track arrives
   s0 --> s1: a prepared track starts
   s1 --> s0: the track ends
   s1 --> s2: you restart the track
   s2 --> s1: the crossfade ends
+  s0 --> s3: a prepared track starts
   s1 --> s3: a prepared track arrives
   s3 --> s4: you restart the track
   s3 --> s5: the track ends or you jump to the next intro
@@ -45,46 +40,45 @@ stateDiagram-v2
   s5 --> s0: the track ends
   s5 --> s3: you jump to the previous intro
   s5 --> s2: you go back with a crossfade
-  s5 --> s5: the loader takes a slot or the loader finishes a track
   s5 --> s6: you restart the track
   s2 --> s5: the crossfade ends
   s6 --> s5: the crossfade ends
   s6 --> s3: you jump to the previous intro
   s6 --> s2: you go back with a crossfade
   s5 --> s7: a prepared track arrives
+  s0 --> s7: a prepared track starts
   s3 --> s8: a prepared track arrives
-  s7 --> s4: you go back with a crossfade
   s7 --> s8: you jump to the previous intro
+  s7 --> s4: you go back with a crossfade
   s7 --> s9: you restart the track
   s7 --> s6: the outro starts or you skip
   s7 --> s5: the track ends or you jump to the next intro
   s4 --> s7: the crossfade ends
   s6 --> s9: a prepared track arrives
-  s4 --> s8: a prepared track arrives
+  s8 --> s7: the track ends or you jump to the next intro
+  s8 --> s4: the outro starts or you skip
+  s8 --> s10: you restart the track
+  s4 --> s10: a prepared track arrives
   s9 --> s7: the crossfade ends
-  s9 --> s4: you go back with a crossfade
   s9 --> s8: you jump to the previous intro
+  s9 --> s4: you go back with a crossfade
   s9 --> s6: you skip
   s9 --> s5: you jump to the next intro
-  s0 --> s10: the queue runs out
-  s5 --> s10: the track ends
-  s1 --> s10: the track ends
-  classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834
+  s10 --> s7: you jump to the next intro
+  s10 --> s4: you skip
+  s10 --> s8: the crossfade ends
+  s0 --> s11: the queue runs out
+  s5 --> s11: the track ends
+  s1 --> s11: the track ends
   class s0 tan
-  class s0 bugPath
   class s1 blue
-  class s1 bugPath
   class s2 purple
   class s3 blue
-  class s3 bugPath
   class s4 purple
   class s5 blue
-  class s5 bugPath
   class s6 purple
   class s7 blue
-  class s7 bugPath
-  class s8 orange
-  class s8 breaks
-  class s8 bugPath
+  class s8 blue
   class s9 purple
-  class s10 tan
+  class s10 purple
+  class s11 tan

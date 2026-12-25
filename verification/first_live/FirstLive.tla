@@ -57,7 +57,7 @@ Init ==
             blocked: {FALSE}, exhausted: {FALSE}, failedPcm: {{}}, bridges: {{}},
             terminalWitness: {FALSE}, upgrades: {0},
             receiverSafe: {TRUE}, upgradeSafe: {TRUE}, permitSafe: {TRUE},
-            playheadSafe: {TRUE}, injected: {FALSE}, dropped: {{}},
+            playheadSafe: {TRUE}, injected: {FALSE},
             echo: {None}, transportInjected: {FALSE}]
  /\ s.credits[0] = 2 + Depth
  /\ s.credits[1] = 0
@@ -140,8 +140,7 @@ Consume(g) ==
                         THEN m ELSE @]
     IN CASE m.kind="Ready" ->
          IF s.next=None THEN s'=[base EXCEPT !.next=m.track]
-         ELSE IF Len(s.heads)<Depth THEN s'=[base EXCEPT !.heads=Append(@,m.track)]
-         ELSE s'=[base EXCEPT !.dropped=@ \cup {m.attempt}]
+         ELSE s'=[base EXCEPT !.heads=Append(@,m.track)]
        [] m.kind="Upgrade" -> s'=ApplyUpgrade(base,m.track)
        [] m.kind="Failed" ->
          IF ~m.transferred THEN s'=[base EXCEPT !.credits[s.gen]=Inc(@)]
@@ -211,8 +210,7 @@ JumpPrevious ==
  /\ LET cleared == [s EXCEPT !.history=None]
         moved == IF s.active=None THEN cleared
                  ELSE IF s.next=None THEN [cleared EXCEPT !.next=s.active]
-                 ELSE IF s.head THEN [cleared EXCEPT !.next=s.active, !.heads= <<s.next>> \o @]
-                 ELSE [cleared EXCEPT !.next=s.active, !.credits[s.gen]=Inc(@)]
+                 ELSE [cleared EXCEPT !.next=s.active, !.heads= <<s.next>> \o @]
     IN s'=Start(moved,s.history)
 Revoke ==
  /\ CanControl /\ ~s.fence /\ s.next # None
@@ -267,7 +265,7 @@ TypeOK ==
  /\ s.active \in Tracks \cup {None} /\ s.next \in Tracks \cup {None}
  /\ s.history \in Tracks \cup {None}
  /\ \A i \in DOMAIN s.heads: s.heads[i] \in Tracks
- /\ Len(s.heads)<=Depth /\ s.position \in 0..4
+ /\ Len(s.heads)<=Depth+1 /\ s.position \in 0..4
  /\ s.upgrades \in 0..4 /\ s.failedPcm \subseteq {Pcm(Preview),Pcm(Bridge),Pcm(Long)}
  /\ s.bridges \subseteq {Bridge,Long}
  /\ s.armed \in BOOLEAN /\ s.reserved \in BOOLEAN /\ s.fence \in BOOLEAN
@@ -291,6 +289,8 @@ RealtimeNeverBlocks == s.realtime => ~s.blocked
 StopIsTerminal == s.stopped => s.finished /\ ~s.blocked
 HeadOnlyNeverWaits == s.head => ~s.blocked
 QueueShape == Len(s.heads)>0 => s.next # None
+\* UpgradeTarget therefore needs no case for heads, which the product also searches.
+PreviewNeverWaitsBehindNext == \A i \in DOMAIN s.heads: ~NonHeadPreview(s.heads[i])
 ReceiverOwnsFirstLive == s.gen=1 => ~s.pendingFirst
 PreviewEventuallyResolves ==
  \A t \in {Preview,Bridge,Long}:

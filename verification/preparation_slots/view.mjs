@@ -1,7 +1,6 @@
 export const state = v => {
-  if (v.dropped) return 'A prepared track is lost';
   if (v.active === 0) return v.loader === 'done' && v.next === 0 && v.mail === 0 ? 'Every track played' : 'Nothing playing';
-  const next = v.next !== 0 ? 'next ready' : 'next not ready';
+  const next = v.later !== 0 ? 'next two ready' : v.next !== 0 ? 'next ready' : 'next not ready';
   if (v.prev !== 0) return `Crossfade, ${v.last !== 0 ? 'previous kept, ' : ''}${next}`;
   return `One track, ${v.last !== 0 ? 'previous kept, ' : ''}${next}`;
 };
@@ -22,6 +21,6 @@ export const step = (action, from, to) => ({
   ReplaceQueue: 'the host replaces the queue',
   Ended: null,
 })[action] ?? action;
-export const group = v => (v.dropped ? 'lost' : v.prev !== 0 ? 'fade' : v.active !== 0 ? 'one' : 'edge');
-export const colors = { lost: 'orange', fade: 'purple', one: 'blue', edge: 'tan' };
+export const group = v => (v.prev !== 0 ? 'fade' : v.active !== 0 ? 'one' : 'edge');
+export const colors = { fade: 'purple', one: 'blue', edge: 'tan' };
 export const title = 'Prepared tracks held by the engine';

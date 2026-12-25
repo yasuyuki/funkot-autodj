@@ -8,7 +8,7 @@ CONSTANTS
   Histories,         \* {TRUE} keeps the previous track, {FALSE} is new_forward_only
   Navigation,        \* TRUE lets the listener navigate
   HostEdits,         \* TRUE lets the host revoke or replace the queue and lets preparation fail
-  QueueSurplus,      \* FALSE is the product: a prepared track that finds the next slot taken is discarded
+  QueueSurplus,      \* FALSE breaks drain_loader and push_front_next: they discard a track instead of queueing it
   ForwardReturnsLoan \* FALSE breaks release_outgoing_slot on a forward-only engine
 
 VARIABLES
@@ -17,7 +17,7 @@ VARIABLES
   loader,            \* "idle" waits for a permit, "preparing" holds one, "done" sent Exhausted
   made, mail,        \* last prepared occurrence; Ready in the channel
   active, next, prev, last,   \* prev is the outgoing deck of a fade; last is last_track
-  later,             \* a second queued track, used only with QueueSurplus
+  later,             \* head_queue; a second track there would set dropped
   loan,              \* third_permit_armed
   reserved,          \* replacement_current_slot_reserved
   replaced,          \* the host has replaced the queue
@@ -71,10 +71,8 @@ LoaderSendsTrack ==
 LoaderFails ==      \* Failed before Ready
   /\ HostEdits /\ loader = "preparing" /\ mail = 0 /\ loader' = "idle" /\ made' = made + 1
   /\ Set(Release(E)) /\ UNCHANGED <<history,mail,replaced,dropped>>
-\* drain_loader. One render call drains the channel and starts a waiting track,
-\* so nothing else is received between the two.
-EngineReceives ==
-  /\ mail # 0 /\ mail' = 0 /\ (active # 0 \/ next = 0)
+EngineReceives ==   \* drain_loader
+  /\ mail # 0 /\ mail' = 0
   /\ IF next = 0 THEN next' = mail /\ UNCHANGED <<later,dropped>>
      ELSE IF QueueSurplus /\ later = 0 THEN later' = mail /\ UNCHANGED <<next,dropped>>
      ELSE dropped' = TRUE /\ UNCHANGED <<next,later>>
@@ -124,8 +122,6 @@ Next ==
   \/ YouFadeToNext \/ YouFadeToPrevious \/ YouRestart \/ YouJumpToNext \/ YouJumpToPrevious
   \/ Revoke \/ ReplaceQueue \/ Ended
 Spec == Init /\ [][Next]_vars
-\* An action constraint for the charts, which end at the first lost track.
-NothingLostYet == ~dropped
 
 TypeOK ==
   /\ permits \in 0..3 /\ loader \in {"idle","preparing","done"} /\ made \in 0..Tracks
