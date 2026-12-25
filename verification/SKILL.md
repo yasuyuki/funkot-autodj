@@ -16,7 +16,7 @@ Advance it only after reading every intervening change to covered code and
 confirming that the verifier still describes the new source. A pass against
 stale caller assumptions is not a product proof.
 
-Every change to covered code from the anchor through `ec270b0` has been read.
+Every change to covered code from the anchor through `424c5d3` has been read.
 The anchor stays because two parts of `Engine::new_forward_only`, which the
 player uses for normal playback, are outside the navigation and first-live models:
 
