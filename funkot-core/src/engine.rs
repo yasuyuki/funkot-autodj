@@ -7583,6 +7583,31 @@ mod tests {
     }
 
     #[test]
+    fn a_track_waiting_behind_the_next_one_receives_its_extension() {
+        let tracks = vec![
+            upgrade_test_track("first.wav", 32, 0.25, 1.0, false),
+            upgrade_test_track("next.wav", 32, 0.5, 1.0, false),
+        ];
+        let mut engine = Engine::from_prepared(EngineOptions::default(), tracks).unwrap();
+        let (tx, rx) = mpsc::sync_channel(4);
+        engine.loader_rx = rx;
+        let preview = upgrade_test_track("later.wav", 32, 0.1, 1.0, true);
+        let previous = Arc::downgrade(&preview.samples);
+        let full = upgrade_test_track("later.wav", 128, 0.75, 1.0, false);
+        tx.send(LoaderMsg::Ready(preview, None)).unwrap();
+        tx.send(LoaderMsg::Extend {
+            previous,
+            track: full.clone(),
+            first: false,
+        })
+        .unwrap();
+        engine.drain_loader();
+        engine.take_next().unwrap();
+        let later = engine.take_next().expect("the later track is kept");
+        assert!(Arc::ptr_eq(&later.samples, &full.samples));
+    }
+
+    #[test]
     fn skipping_a_preview_completes_startup_on_the_successor_upgrade() {
         let active = upgrade_test_track("repeat.wav", 32, 0.25, 1.0, true);
         let next = upgrade_test_track("repeat.wav", 32, 0.5, 1.0, true);
@@ -10076,6 +10101,99 @@ mod natural_handoff_tests {
                 "{name}: the host readout is B's own remaining body"
             );
         }
+    }
+
+    /// Plays `total` tracks on an engine that keeps history. Each permit delivers
+    /// one track at the next bar, so no loader thread decides what is ready.
+    /// Returns every track start and whether a crossfade led into it.
+    fn starts_after_navigation(
+        total: usize,
+        navigate: impl Fn(&mut Engine) -> bool,
+    ) -> Vec<(usize, bool)> {
+        let tracks = (0..2).map(|index| handoff_track(index, 24, 16)).collect();
+        let mut engine = Engine::from_prepared(handoff_options(), tracks).unwrap();
+        let (messages, loader_rx) = mpsc::sync_channel(8);
+        let (permit_tx, permits) = mpsc::sync_channel(3);
+        engine.loader_rx = loader_rx;
+        engine.permit_tx = Some(permit_tx);
+        engine.loader_exhausted = false;
+        let mut made = 2;
+        let mut navigated = false;
+        let mut starts = Vec::new();
+        for _ in 0..(total as u64 + 3) * 40 {
+            while permits.try_recv().is_ok() {
+                let message = if made < total {
+                    LoaderMsg::Ready(handoff_track(made, 24, 16), None)
+                } else {
+                    LoaderMsg::Exhausted
+                };
+                made += 1;
+                messages.try_send(message).unwrap();
+            }
+            engine.render(&mut vec![0.0; BAR as usize * 2]);
+            let mut faded = false;
+            for event in engine.poll_events() {
+                match event {
+                    EngineEvent::TransitionStarted { navigation, .. } => {
+                        faded = navigation != Some(NavAction::RestartCurrent);
+                    }
+                    EngineEvent::TrackStarted { index, .. } => {
+                        starts.push((index, std::mem::take(&mut faded)));
+                    }
+                    EngineEvent::Finished => return starts,
+                    _ => {}
+                }
+            }
+            navigated = navigated || navigate(&mut engine);
+        }
+        panic!("the playlist did not finish: {starts:?}");
+    }
+
+    #[test]
+    fn restarting_during_the_first_fade_keeps_every_prepared_track() {
+        let starts = starts_after_navigation(6, |engine| {
+            let first_fade = engine.current_index() == Some(1) && engine.transition.is_some();
+            if first_fade {
+                engine.request_nav(NavAction::RestartCurrent);
+            }
+            first_fade
+        });
+        assert_eq!(
+            starts,
+            [
+                (0, false),
+                (1, true),
+                (2, true),
+                (3, true),
+                (4, true),
+                (5, true)
+            ]
+        );
+    }
+
+    #[test]
+    fn jumping_to_the_previous_intro_keeps_every_prepared_track() {
+        let starts = starts_after_navigation(7, |engine| {
+            let second_track = engine.current_index() == Some(1) && engine.transition.is_none();
+            if second_track {
+                engine.request_nav(NavAction::JumpToPrevIntro);
+            }
+            second_track
+        });
+        assert_eq!(
+            starts,
+            [
+                (0, false),
+                (1, true),
+                (0, false),
+                (1, true),
+                (2, true),
+                (3, true),
+                (4, true),
+                (5, true),
+                (6, true)
+            ]
+        );
     }
 
     fn engine_finishing_a_with_b_and_c() -> Engine {
