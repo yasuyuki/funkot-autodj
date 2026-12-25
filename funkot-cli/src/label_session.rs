@@ -60,7 +60,10 @@ enum Mode {
 pub enum LabelOutcome {
     Continue,
     Replay,
-    Done { intro: LabelChoice, outro: LabelChoice },
+    Done {
+        intro: LabelChoice,
+        outro: LabelChoice,
+    },
     Skip,
     Quit,
 }
@@ -315,7 +318,9 @@ pub fn music_end_bar(
 
     let scan_start = (origin + f64::from(first_bar) * bar_frames).max(0.0) as usize;
     let mono: Vec<f32> = buffer.samples[scan_start * 2..]
-        .as_chunks::<2>().0.iter()
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|f| (f[0] + f[1]) * 0.5)
         .collect();
     let flux = funkot_core::analysis::onset_flux_envelope(&mono);
@@ -332,8 +337,8 @@ pub fn music_end_bar(
     for bar in first_bar..last_bar {
         let mut beats = [0.0f64; BEATS_PER_BAR as usize];
         for (b, slot) in beats.iter_mut().enumerate() {
-            let from = (f64::from(bar - first_bar) + b as f64 / f64::from(BEATS_PER_BAR))
-                * bar_frames;
+            let from =
+                (f64::from(bar - first_bar) + b as f64 / f64::from(BEATS_PER_BAR)) * bar_frames;
             let to = (f64::from(bar - first_bar) + (b + 1) as f64 / f64::from(BEATS_PER_BAR))
                 * bar_frames;
             *slot = flux[at(from)..at(to)]
@@ -379,7 +384,9 @@ pub fn outro_beat_phase_shift(
     }
     let mono: Vec<f32> = buffer
         .samples
-        .as_chunks::<2>().0.iter()
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|f| (f[0] + f[1]) * 0.5)
         .collect();
     let fd = analysis.first_downbeat as f64;
@@ -403,10 +410,7 @@ fn quietest_beat_slot(mono: &[f32], fd: f64, bar_frames: f64, lo: u32, hi: u32) 
             *slot += mean_square(mono, from, from + beat_frames);
         }
     }
-    let db: Vec<f64> = power
-        .iter()
-        .map(|v| 10.0 * v.max(1e-12).log10())
-        .collect();
+    let db: Vec<f64> = power.iter().map(|v| 10.0 * v.max(1e-12).log10()).collect();
     let mut order: Vec<usize> = (0..db.len()).collect();
     order.sort_by(|&a, &b| db[a].partial_cmp(&db[b]).expect("levels are finite"));
     (db[order[1]] - db[order[0]] >= PHASE_CLEAR_DB).then_some(order[0] as u32)
@@ -464,7 +468,11 @@ fn branch_indices(offsets: &[f64], beat: f64) -> Option<Vec<usize>> {
     let near_med = median(&near.iter().map(|&i| offsets[i]).collect::<Vec<_>>());
     let far_med = median(&far.iter().map(|&i| offsets[i]).collect::<Vec<_>>());
     if ((far_med - med).abs() - 0.5 * beat).abs() <= BRANCH_HALF_BEAT_TOL * beat {
-        Some(if near_med.abs() <= far_med.abs() { near } else { far })
+        Some(if near_med.abs() <= far_med.abs() {
+            near
+        } else {
+            far
+        })
     } else {
         Some(near)
     }
@@ -530,7 +538,10 @@ pub fn click_grid(buffer: &AudioBuffer, analysis: &TrackAnalysis, side: Side) ->
     if side == Side::Intro {
         let grid = ClickGrid::nominal(analysis, Side::Intro);
         let lock_offset = side_lock_offset(buffer, analysis, Side::Intro, grid);
-        return ClickGrid { lock_offset, ..grid };
+        return ClickGrid {
+            lock_offset,
+            ..grid
+        };
     }
     let nominal = ClickGrid::nominal(analysis, Side::Outro);
     let Some(end_on_grid) = music_end_bar(buffer, analysis, nominal.bar_frames, 0) else {
@@ -553,7 +564,10 @@ pub fn click_grid(buffer: &AudioBuffer, analysis: &TrackAnalysis, side: Side) ->
         lock_offset: None,
     };
     let lock_offset = side_lock_offset(buffer, analysis, Side::Outro, grid);
-    ClickGrid { lock_offset, ..grid }
+    ClickGrid {
+        lock_offset,
+        ..grid
+    }
 }
 
 #[derive(Debug, Default)]
@@ -596,7 +610,9 @@ fn side_lock_offset(
         offsets.push((locked - nominal) as f64);
     }
     let keep = branch_indices(&offsets, beat)?;
-    Some(median(&keep.iter().map(|&i| offsets[i]).collect::<Vec<_>>()))
+    Some(median(
+        &keep.iter().map(|&i| offsets[i]).collect::<Vec<_>>(),
+    ))
 }
 
 pub fn lock_boundary_to_groove(
@@ -661,7 +677,15 @@ pub fn build_candidate_clip(
     click_opts: &ClickOptions,
 ) -> Vec<f32> {
     let grid = click_grid(buffer, analysis, side);
-    build_candidate_clip_on_grid(buffer, analysis, side, bars, half_width_bars, click_opts, grid)
+    build_candidate_clip_on_grid(
+        buffer,
+        analysis,
+        side,
+        bars,
+        half_width_bars,
+        click_opts,
+        grid,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -675,7 +699,13 @@ pub fn build_candidate_clip_on_grid(
     grid: ClickGrid,
 ) -> Vec<f32> {
     let boundary = locked_boundary_on_grid(buffer, analysis, side, bars, half_width_bars, grid);
-    render_click_clip(buffer, boundary, grid.bar_frames, half_width_bars, click_opts)
+    render_click_clip(
+        buffer,
+        boundary,
+        grid.bar_frames,
+        half_width_bars,
+        click_opts,
+    )
 }
 
 pub fn locked_boundary_frame(
@@ -717,7 +747,9 @@ pub fn survey_click_offsets(bar_frames: f64) -> Vec<i64> {
     }
     let beat_frames = bar_frames / f64::from(BEATS_PER_BAR);
     let n = SURVEY_WINDOW_BARS * BEATS_PER_BAR;
-    (0..n).map(|k| (beat_frames * f64::from(k)).round() as i64).collect()
+    (0..n)
+        .map(|k| (beat_frames * f64::from(k)).round() as i64)
+        .collect()
 }
 
 pub fn build_survey_clip_on_grid(
@@ -726,7 +758,9 @@ pub fn build_survey_clip_on_grid(
     end_frame: i64,
     click_opts: &ClickOptions,
 ) -> Vec<f32> {
-    let window_frames = (bar_frames * f64::from(SURVEY_WINDOW_BARS)).round().max(0.0) as i64;
+    let window_frames = (bar_frames * f64::from(SURVEY_WINDOW_BARS))
+        .round()
+        .max(0.0) as i64;
     let clip_start = end_frame - window_frames;
 
     let mut out = vec![0.0f32; window_frames as usize * 2];
@@ -749,7 +783,14 @@ pub fn build_survey_clip_on_grid(
         if start * 2 >= out.len() {
             break;
         }
-        add_click(&mut out, start, sr, ClickKind::Normal, base_amp, click_opts.duck_db);
+        add_click(
+            &mut out,
+            start,
+            sr,
+            ClickKind::Normal,
+            base_amp,
+            click_opts.duck_db,
+        );
     }
     out
 }
@@ -841,7 +882,14 @@ fn add_click(out: &mut [f32], start: usize, sr: f64, kind: ClickKind, base_amp: 
         ClickKind::Normal => {
             duck_music(out, start, sr, NORMAL_DUCK_HOLD_SECS, duck_db);
             let amp = safe_click_amplitude(out, start, NORMAL_CLICK_DUR_SECS, sr, base_amp);
-            add_click_tone(out, start, sr, NORMAL_CLICK_FREQ, NORMAL_CLICK_DUR_SECS, amp);
+            add_click_tone(
+                out,
+                start,
+                sr,
+                NORMAL_CLICK_FREQ,
+                NORMAL_CLICK_DUR_SECS,
+                amp,
+            );
         }
         ClickKind::Boundary => {
             duck_music(
@@ -858,7 +906,14 @@ fn add_click(out: &mut [f32], start: usize, sr: f64, kind: ClickKind, base_amp: 
                 sr,
                 base_amp * BOUNDARY_AMP_FIRST_SCALE,
             );
-            add_click_tone(out, start, sr, BOUNDARY_CLICK_FREQ, BOUNDARY_CLICK_DUR_SECS, amp1);
+            add_click_tone(
+                out,
+                start,
+                sr,
+                BOUNDARY_CLICK_FREQ,
+                BOUNDARY_CLICK_DUR_SECS,
+                amp1,
+            );
             let second = start + (BOUNDARY_SECOND_HIT_OFFSET_SECS * sr).round() as usize;
             let amp2 = safe_click_amplitude(
                 out,
@@ -867,7 +922,14 @@ fn add_click(out: &mut [f32], start: usize, sr: f64, kind: ClickKind, base_amp: 
                 sr,
                 base_amp * BOUNDARY_AMP_SECOND_SCALE,
             );
-            add_click_tone(out, second, sr, BOUNDARY_CLICK_FREQ, BOUNDARY_CLICK_DUR_SECS, amp2);
+            add_click_tone(
+                out,
+                second,
+                sr,
+                BOUNDARY_CLICK_FREQ,
+                BOUNDARY_CLICK_DUR_SECS,
+                amp2,
+            );
         }
     }
 }
@@ -1098,12 +1160,17 @@ mod tests {
             other => panic!("expected Replay (advancing to outro), got {other:?}"),
         }
         assert_eq!(s.current_side(), Side::Outro);
-        s.apply_key(LabelKey::Note("outro doesn't match any candidate".to_string()));
+        s.apply_key(LabelKey::Note(
+            "outro doesn't match any candidate".to_string(),
+        ));
         assert_eq!(s.apply_key(LabelKey::Quit), LabelOutcome::Quit);
         assert_eq!(s.note(), "outro doesn't match any candidate");
         assert_eq!(
             s.intro_choice(),
-            Some(&LabelChoice { best: 32, ok: Vec::new() })
+            Some(&LabelChoice {
+                best: 32,
+                ok: Vec::new()
+            })
         );
     }
 
@@ -1188,10 +1255,7 @@ mod tests {
         let bar_frames = bar_frames_for(&analysis, Side::Outro);
         assert!(bar_frames <= 1.0);
         let span = (bar_frames * 2.0).round() as i64;
-        assert_eq!(
-            boundary_frame(&analysis, Side::Outro, 2),
-            2980 - span
-        );
+        assert_eq!(boundary_frame(&analysis, Side::Outro, 2), 2980 - span);
     }
 
     #[test]
@@ -1229,7 +1293,10 @@ mod tests {
             (offset..hi).any(|f| clip[f * 2] != 0.0)
         };
         for k in 0..total_bars {
-            assert!(is_active(k * bar_frames), "expected a click at bar head {k}");
+            assert!(
+                is_active(k * bar_frames),
+                "expected a click at bar head {k}"
+            );
         }
         assert!(
             !is_active(bar_frames / 2),
@@ -1309,8 +1376,7 @@ mod tests {
         );
 
         let bar_frames = bar_frames_for(&analysis, Side::Intro);
-        let boundary =
-            locked_boundary_frame(&buffer, &analysis, Side::Intro, bars, half_width);
+        let boundary = locked_boundary_frame(&buffer, &analysis, Side::Intro, bars, half_width);
         let clip_start = boundary - (bar_frames * f64::from(half_width)).round() as i64;
         let total_bars = (2 * half_width) as usize;
 
@@ -1324,7 +1390,10 @@ mod tests {
             };
             let dur_frames = (dur_secs * f64::from(sr)).round().max(1.0) as usize;
             let hi = (onset + dur_frames).min(full.len() / 2);
-            assert!(hi > onset, "bar {k}: click window ran off the end of the clip");
+            assert!(
+                hi > onset,
+                "bar {k}: click window ran off the end of the clip"
+            );
 
             let src_lo = clip_start + onset as i64;
             let src_hi = src_lo + (hi - onset) as i64;
@@ -1334,7 +1403,10 @@ mod tests {
             );
             let undamped_peak = peak_in(&source, src_lo as usize, src_hi as usize);
             let ducked_peak = peak_in(&music_only, onset, hi);
-            assert!(undamped_peak > 0.0 && ducked_peak > 0.0, "bar {k}: unexpectedly silent");
+            assert!(
+                undamped_peak > 0.0 && ducked_peak > 0.0,
+                "bar {k}: unexpectedly silent"
+            );
             let reduction_db = 20.0 * (undamped_peak / ducked_peak).log10();
 
             let expected_min_reduction = if is_boundary {
@@ -1582,9 +1654,8 @@ mod tests {
              normal_min={normal_min} boundary_min={boundary_min}"
         );
 
-        let count_at_floor = |buf: &[f32], floor: f32| {
-            buf.iter().filter(|&&s| (s - floor).abs() < 1e-4).count()
-        };
+        let count_at_floor =
+            |buf: &[f32], floor: f32| buf.iter().filter(|&&s| (s - floor).abs() < 1e-4).count();
         let normal_floor_count = count_at_floor(&normal_buf, normal_min);
         let boundary_floor_count = count_at_floor(&boundary_buf, boundary_min);
         assert!(
@@ -1673,7 +1744,12 @@ mod tests {
         push_decaying_tail(&mut samples, 2.6, 0.4, beat_true, sr);
         let (buffer, analysis) = finish(samples, sr, &analysis);
         assert_eq!(
-            music_end_bar(&buffer, &analysis, bar_frames_for(&analysis, Side::Outro), 0),
+            music_end_bar(
+                &buffer,
+                &analysis,
+                bar_frames_for(&analysis, Side::Outro),
+                0
+            ),
             Some(120),
             "the ring-out and the silence after it are not music"
         );
@@ -1694,7 +1770,12 @@ mod tests {
         let (buffer, analysis) = finish(samples, sr, &analysis);
         let _ = first_downbeat;
         assert_eq!(
-            music_end_bar(&buffer, &analysis, bar_frames_for(&analysis, Side::Outro), 0),
+            music_end_bar(
+                &buffer,
+                &analysis,
+                bar_frames_for(&analysis, Side::Outro),
+                0
+            ),
             Some(120)
         );
     }
@@ -1711,7 +1792,12 @@ mod tests {
         let (buffer, analysis) = finish(samples, sr, &analysis);
         let _ = first_downbeat;
         assert_eq!(
-            music_end_bar(&buffer, &analysis, bar_frames_for(&analysis, Side::Outro), 0),
+            music_end_bar(
+                &buffer,
+                &analysis,
+                bar_frames_for(&analysis, Side::Outro),
+                0
+            ),
             Some(120),
             "quiet bars that still carry every beat are music"
         );
@@ -1728,7 +1814,12 @@ mod tests {
         push_decaying_tail(&mut samples, 1.0, 0.4, beat_true, sr);
         let (buffer, analysis) = finish(samples, sr, &analysis);
         assert_eq!(
-            music_end_bar(&buffer, &analysis, bar_frames_for(&analysis, Side::Outro), 0),
+            music_end_bar(
+                &buffer,
+                &analysis,
+                bar_frames_for(&analysis, Side::Outro),
+                0
+            ),
             Some(116),
             "a fade this far down is the outro dying, not bars of music"
         );
@@ -1808,7 +1899,9 @@ mod tests {
 
         let mono: Vec<f32> = buffer
             .samples
-            .as_chunks::<2>().0.iter()
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|f| (f[0] + f[1]) * 0.5)
             .collect();
         let fd = analysis.first_downbeat as f64;
@@ -1820,13 +1913,7 @@ mod tests {
             "the intro window has to read cleanly, and read something other than 3"
         );
         assert_eq!(
-            quietest_beat_slot(
-                &mono,
-                fd,
-                bar_frames,
-                end_bar - edge - win,
-                end_bar - edge
-            ),
+            quietest_beat_slot(&mono, fd, bar_frames, end_bar - edge - win, end_bar - edge),
             Some(3),
             "the outro window has to read cleanly, so only the gate can explain the 0"
         );
@@ -1847,7 +1934,9 @@ mod tests {
         let bar_frames = bar_frames_for(&analysis, Side::Outro);
         let mono: Vec<f32> = buffer
             .samples
-            .as_chunks::<2>().0.iter()
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|f| (f[0] + f[1]) * 0.5)
             .collect();
         assert_eq!(
@@ -1900,7 +1989,10 @@ mod tests {
         for &bars in OUTRO_CANDIDATES.iter() {
             let with = boundary_frame_on_grid(&analysis, Side::Outro, bars, grid);
             let off = beats_from_true_bar_head(with, first_downbeat, beat_true);
-            assert!(off.abs() <= 0.15, "{bars}bars: {off:+.3} beat off a bar head");
+            assert!(
+                off.abs() <= 0.15,
+                "{bars}bars: {off:+.3} beat off a bar head"
+            );
 
             let file_anchored = boundary_frame_on_grid(
                 &analysis,
@@ -1984,7 +2076,12 @@ mod tests {
         let (samples, sr, first_downbeat, _, analysis) = end_fixture(2, 0.0);
         let (buffer, analysis) = finish(samples, sr, &analysis);
         assert_eq!(
-            music_end_bar(&buffer, &analysis, bar_frames_for(&analysis, Side::Outro), 0),
+            music_end_bar(
+                &buffer,
+                &analysis,
+                bar_frames_for(&analysis, Side::Outro),
+                0
+            ),
             None
         );
         let grid = click_grid(&buffer, &analysis, Side::Outro);
@@ -2027,7 +2124,11 @@ mod tests {
             samples[f] = shifted[i * 2];
             samples[f + 1] = shifted[i * 2 + 1];
         }
-        let buffer = AudioBuffer { sample_rate: sr, frames, samples };
+        let buffer = AudioBuffer {
+            sample_rate: sr,
+            frames,
+            samples,
+        };
 
         let locked_alone = lock_boundary_to_groove(&buffer, nominal, grid.bar_frames, half_width);
         let own_offset = (locked_alone - nominal) as f64;
@@ -2046,7 +2147,10 @@ mod tests {
             consensus / beat_frames
         );
 
-        let grid_with_consensus = ClickGrid { lock_offset: Some(consensus), ..grid };
+        let grid_with_consensus = ClickGrid {
+            lock_offset: Some(consensus),
+            ..grid
+        };
         let pulled = locked_boundary_on_grid(
             &buffer,
             &analysis,
@@ -2085,7 +2189,11 @@ mod tests {
             (first_downbeat as f64 + true_shift).round() as u64,
             beat,
         );
-        let buffer = AudioBuffer { sample_rate: sr, frames, samples };
+        let buffer = AudioBuffer {
+            sample_rate: sr,
+            frames,
+            samples,
+        };
         let analysis = sample_analysis(sr, bpm, bpm, first_downbeat, frames);
         let grid = ClickGrid::nominal(&analysis, Side::Intro);
         let beat_frames = grid.bar_frames / 4.0;
@@ -2099,7 +2207,10 @@ mod tests {
             true_shift / beat_frames
         );
 
-        let grid_with_consensus = ClickGrid { lock_offset: Some(consensus), ..grid };
+        let grid_with_consensus = ClickGrid {
+            lock_offset: Some(consensus),
+            ..grid
+        };
         for &bars in INTRO_CANDIDATES.iter() {
             let nominal = boundary_frame_on_grid(&analysis, Side::Intro, bars, grid);
             let direct = lock_boundary_to_groove(&buffer, nominal, grid.bar_frames, half_width);
@@ -2136,7 +2247,11 @@ mod tests {
         let total_bars = bars + half_width + 4;
         let frames = first_downbeat + (beat * 4.0 * f64::from(total_bars)).round() as u64;
         let samples = synth_gridded_dense_loud_stereo(frames as usize, sr, first_downbeat, beat);
-        let buffer = AudioBuffer { sample_rate: sr, frames, samples };
+        let buffer = AudioBuffer {
+            sample_rate: sr,
+            frames,
+            samples,
+        };
         let analysis = sample_analysis(sr, bpm, bpm, first_downbeat, frames);
         let grid = ClickGrid::nominal(&analysis, Side::Intro);
         assert_eq!(grid.lock_offset, None);
@@ -2145,7 +2260,10 @@ mod tests {
         let direct = lock_boundary_to_groove(&buffer, nominal, grid.bar_frames, half_width);
         let via_grid =
             locked_boundary_on_grid(&buffer, &analysis, Side::Intro, bars, half_width, grid);
-        assert_eq!(via_grid, direct, "no consensus -> the candidate's own lock stands");
+        assert_eq!(
+            via_grid, direct,
+            "no consensus -> the candidate's own lock stands"
+        );
     }
 
     #[test]
@@ -2159,7 +2277,11 @@ mod tests {
         let total_bars = last + half_width + 4;
         let frames = first_downbeat + (beat * 4.0 * f64::from(total_bars)).round() as u64;
         let samples = synth_gridded_dense_loud_stereo(frames as usize, sr, first_downbeat, beat);
-        let buffer = AudioBuffer { sample_rate: sr, frames, samples };
+        let buffer = AudioBuffer {
+            sample_rate: sr,
+            frames,
+            samples,
+        };
         let analysis = sample_analysis(sr, bpm, bpm, first_downbeat, frames);
 
         let mut grids = SideGrids::default();
@@ -2198,7 +2320,10 @@ mod tests {
         let first = grids.get(&buffer, &analysis, Side::Outro);
         assert_eq!(first, expected);
         let second = grids.get(&buffer, &analysis, Side::Outro);
-        assert_eq!(second, first, "memoized outro grid must not change on a repeat call");
+        assert_eq!(
+            second, first,
+            "memoized outro grid must not change on a repeat call"
+        );
     }
 
     #[test]
@@ -2212,7 +2337,11 @@ mod tests {
         );
         assert_eq!(offsets[0], 0);
         for w in offsets.windows(2) {
-            assert_eq!(w[1] - w[0], 60, "beats must be evenly spaced a quarter-bar apart");
+            assert_eq!(
+                w[1] - w[0],
+                60,
+                "beats must be evenly spaced a quarter-bar apart"
+            );
         }
         let window_frames = (bar_frames * f64::from(SURVEY_WINDOW_BARS)) as i64;
         assert!(
@@ -2254,7 +2383,11 @@ mod tests {
         let sr = 180u32;
         let bar_frames = 240.0;
         let end_frame = 3_000i64;
-        let buffer = AudioBuffer { sample_rate: sr, frames: 0, samples: Vec::new() };
+        let buffer = AudioBuffer {
+            sample_rate: sr,
+            frames: 0,
+            samples: Vec::new(),
+        };
         let clip =
             build_survey_clip_on_grid(&buffer, bar_frames, end_frame, &ClickOptions::default());
 
@@ -2267,7 +2400,10 @@ mod tests {
         };
         let offsets = survey_click_offsets(bar_frames);
         for &offset in &offsets {
-            assert!(is_active(offset as usize), "expected a click at beat offset {offset}");
+            assert!(
+                is_active(offset as usize),
+                "expected a click at beat offset {offset}"
+            );
         }
         assert!(!is_active(30), "expected silence between beat clicks");
     }
@@ -2276,7 +2412,11 @@ mod tests {
     fn survey_clip_via_click_grid_matches_the_on_grid_call() {
         let sr = 180u32;
         let analysis = sample_analysis(sr, 180.0, 180.0, 0, 5_000);
-        let buffer = AudioBuffer { sample_rate: sr, frames: 0, samples: Vec::new() };
+        let buffer = AudioBuffer {
+            sample_rate: sr,
+            frames: 0,
+            samples: Vec::new(),
+        };
         let opts = ClickOptions::default();
 
         let via_wrapper = build_survey_clip(&buffer, &analysis, &opts);

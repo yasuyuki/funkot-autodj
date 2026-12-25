@@ -108,7 +108,10 @@ fn main() {
             let started = Instant::now();
             match analyze_structure(&buf, &analysis) {
                 Ok(s) => {
-                    println!("  track structure: [{:.3}s]", started.elapsed().as_secs_f64());
+                    println!(
+                        "  track structure: [{:.3}s]",
+                        started.elapsed().as_secs_f64()
+                    );
                     print_track_structure(&s, buf.sample_rate);
                 }
                 Err(e) => eprintln!("  track structure failed: {e}"),
@@ -124,7 +127,11 @@ fn main() {
                         "  diagnose_section_bars_ext(new_features={new_features}): [{:.3}s]",
                         elapsed.as_secs_f64()
                     );
-                    print_side("INTRO (forward from first downbeat)", &diag.intro, new_features);
+                    print_side(
+                        "INTRO (forward from first downbeat)",
+                        &diag.intro,
+                        new_features,
+                    );
                     if let Some(s) = &diag.intro_structure {
                         println!(
                             "  structure signals cover only the {} window-covered bars (legacy columns: {} bars)",
@@ -169,10 +176,16 @@ fn print_track_structure(s: &TrackStructure, sample_rate: u32) {
     }
     let changing = s.bars.iter().filter(|b| b.region.is_none()).count();
     println!("  bars while the tempo changes: {changing}");
-    println!("  phrase | from s | first bar | bars | boundary confidence | most similar earlier phrase");
+    println!(
+        "  phrase | from s | first bar | bars | boundary confidence | most similar earlier phrase"
+    );
     for (i, phrase) in s.phrases.iter().enumerate() {
-        let confidence = i.checked_sub(1).map_or("-".into(), |b| format!("{:.2}", s.boundaries[b].confidence));
-        let earlier = phrase.most_similar_earlier.map_or("-".into(), |(k, v)| format!("{k} ({v:.2})"));
+        let confidence = i
+            .checked_sub(1)
+            .map_or("-".into(), |b| format!("{:.2}", s.boundaries[b].confidence));
+        let earlier = phrase
+            .most_similar_earlier
+            .map_or("-".into(), |(k, v)| format!("{k} ({v:.2})"));
         println!(
             "  {i:>2} | {:>7.2} | {:>3} | {:>3} | {confidence} | {earlier}",
             secs(s.bars[phrase.first_bar].start),

@@ -233,41 +233,72 @@ struct LiveTiming {
 impl LiveTiming {
     fn new() -> Self {
         Self {
-            callback_count: AtomicU64::new(0), callback_total_ns: AtomicU64::new(0),
-            callback_max_ns: AtomicU64::new(0), callback_over_period: AtomicU64::new(0),
-            engine_render_total_ns: AtomicU64::new(0), engine_render_max_ns: AtomicU64::new(0),
-            engine_output_frames: AtomicU64::new(0), emitted_output_frames: AtomicU64::new(0),
-            callback_min_frames: AtomicU64::new(u64::MAX), callback_max_frames: AtomicU64::new(0),
+            callback_count: AtomicU64::new(0),
+            callback_total_ns: AtomicU64::new(0),
+            callback_max_ns: AtomicU64::new(0),
+            callback_over_period: AtomicU64::new(0),
+            engine_render_total_ns: AtomicU64::new(0),
+            engine_render_max_ns: AtomicU64::new(0),
+            engine_output_frames: AtomicU64::new(0),
+            emitted_output_frames: AtomicU64::new(0),
+            callback_min_frames: AtomicU64::new(u64::MAX),
+            callback_max_frames: AtomicU64::new(0),
             backend_error_count: AtomicU64::new(0),
         }
     }
 
-    fn observe_callback(&self, callback: Duration, engine_render: Duration, frames: u64, engine_frames: u64, sample_rate: u32) {
+    fn observe_callback(
+        &self,
+        callback: Duration,
+        engine_render: Duration,
+        frames: u64,
+        engine_frames: u64,
+        sample_rate: u32,
+    ) {
         let callback_ns = nanos(callback);
         let render_ns = nanos(engine_render);
         self.callback_count.fetch_add(1, Ordering::Relaxed);
-        self.callback_total_ns.fetch_add(callback_ns, Ordering::Relaxed);
-        self.engine_render_total_ns.fetch_add(render_ns, Ordering::Relaxed);
-        self.callback_max_ns.fetch_max(callback_ns, Ordering::Relaxed);
-        self.engine_render_max_ns.fetch_max(render_ns, Ordering::Relaxed);
+        self.callback_total_ns
+            .fetch_add(callback_ns, Ordering::Relaxed);
+        self.engine_render_total_ns
+            .fetch_add(render_ns, Ordering::Relaxed);
+        self.callback_max_ns
+            .fetch_max(callback_ns, Ordering::Relaxed);
+        self.engine_render_max_ns
+            .fetch_max(render_ns, Ordering::Relaxed);
         if callback > Duration::from_secs_f64(frames as f64 / sample_rate as f64) {
             self.callback_over_period.fetch_add(1, Ordering::Relaxed);
         }
-        self.engine_output_frames.fetch_add(engine_frames, Ordering::Relaxed);
-        self.emitted_output_frames.fetch_add(frames, Ordering::Relaxed);
-        self.callback_min_frames.fetch_min(frames, Ordering::Relaxed);
-        self.callback_max_frames.fetch_max(frames, Ordering::Relaxed);
+        self.engine_output_frames
+            .fetch_add(engine_frames, Ordering::Relaxed);
+        self.emitted_output_frames
+            .fetch_add(frames, Ordering::Relaxed);
+        self.callback_min_frames
+            .fetch_min(frames, Ordering::Relaxed);
+        self.callback_max_frames
+            .fetch_max(frames, Ordering::Relaxed);
     }
 }
 
 enum LiveEvent {
     Engine(EngineEvent),
-    NavSent { action: NavAction, elapsed: Duration },
-    TransitionObserved { output_frame: u64, elapsed: Duration, diagnostic: Option<funkot_core::engine::ManualPlanDiagnostic>, attribution: &'static str },
+    NavSent {
+        action: NavAction,
+        elapsed: Duration,
+    },
+    TransitionObserved {
+        output_frame: u64,
+        elapsed: Duration,
+        diagnostic: Option<funkot_core::engine::ManualPlanDiagnostic>,
+        attribution: &'static str,
+    },
 }
 
 #[derive(Clone, Copy)]
-struct TimingNav { action: NavAction, elapsed: Duration }
+struct TimingNav {
+    action: NavAction,
+    elapsed: Duration,
+}
 
 struct TimingTransition {
     output_frame: u64,
@@ -276,7 +307,9 @@ struct TimingTransition {
     attribution: &'static str,
 }
 
-fn nanos(duration: Duration) -> u64 { duration.as_nanos().min(u64::MAX as u128) as u64 }
+fn nanos(duration: Duration) -> u64 {
+    duration.as_nanos().min(u64::MAX as u128) as u64
+}
 
 fn fresh_manual_plan_diagnostic(
     before: Option<funkot_core::engine::ManualPlanDiagnostic>,
@@ -305,11 +338,16 @@ fn run() -> Result<()> {
     if let Some(output) = &args.artifact_complete {
         let generation = args.generation.as_deref().expect("required by clap");
         let receipt = funkot_core::owned_wav::complete(
-            output, generation, args.artifact_receipt.as_deref(),
+            output,
+            generation,
+            args.artifact_receipt.as_deref(),
             args.accepted_proof.as_deref().expect("required by clap"),
             args.released_proof.as_deref().expect("required by clap"),
         )?;
-        println!("{}", serde_json::json!({"reclaimed": true, "generation": generation, "receipt": receipt}));
+        println!(
+            "{}",
+            serde_json::json!({"reclaimed": true, "generation": generation, "receipt": receipt})
+        );
         return Ok(());
     }
 
@@ -357,7 +395,10 @@ fn run() -> Result<()> {
 
     if args.survey {
         validate_rate(args.rate)?;
-        let survey_out = args.survey_out.clone().expect("--survey-out required by clap");
+        let survey_out = args
+            .survey_out
+            .clone()
+            .expect("--survey-out required by clap");
         let playlist = resolve_playlist(&args)?;
         let click_opts = label_session::ClickOptions {
             click_db_above_rms: args.click_db,
@@ -1280,7 +1321,9 @@ fn run_live(
             move |data: &mut [f32], _| {
                 let callback_started = timing_cb.as_ref().map(|_| Instant::now());
                 let frames = data.len() / channels as usize;
-                let output_start = timing_cb.as_ref().map_or(0, |timing| timing.emitted_output_frames.load(Ordering::Relaxed));
+                let output_start = timing_cb.as_ref().map_or(0, |timing| {
+                    timing.emitted_output_frames.load(Ordering::Relaxed)
+                });
                 let mut n = 0usize;
                 let mut render_elapsed = Duration::ZERO;
                 if paused_cb.load(Ordering::SeqCst) {
@@ -1294,19 +1337,32 @@ fn run_live(
                     stereo.fill(0.0);
                     let diagnostic_before = if timing_cb.is_some() {
                         engine.last_manual_plan_diagnostic()
-                    } else { None };
+                    } else {
+                        None
+                    };
                     let render_started = timing_cb.as_ref().map(|_| Instant::now());
                     n = engine.render(stereo);
-                    render_elapsed = render_started.map(|started| started.elapsed()).unwrap_or(Duration::ZERO);
+                    render_elapsed = render_started
+                        .map(|started| started.elapsed())
+                        .unwrap_or(Duration::ZERO);
 
                     let into = engine.transition_frames_into().unwrap_or(0);
                     let events = engine.poll_events();
-                    let transition_count = timing_cb.as_ref().map_or(0, |_| events.iter().filter(|event| matches!(event, EngineEvent::TransitionStarted { .. })).count());
+                    let transition_count = timing_cb.as_ref().map_or(0, |_| {
+                        events
+                            .iter()
+                            .filter(|event| matches!(event, EngineEvent::TransitionStarted { .. }))
+                            .count()
+                    });
                     if let Some(gate) = transition_gate.as_mut() {
                         let mut offsets = Vec::new();
                         for e in &events {
                             if matches!(e, EngineEvent::TransitionStarted { .. }) {
-                                let start_offset = if into == 0 { 0 } else { n.saturating_sub(into as usize) };
+                                let start_offset = if into == 0 {
+                                    0
+                                } else {
+                                    n.saturating_sub(into as usize)
+                                };
                                 offsets.push(start_offset);
                             }
                         }
@@ -1314,24 +1370,46 @@ fn run_live(
                     }
 
                     for i in 0..frames {
-                        let (l, r) = if i < n { (stereo[i * 2], stereo[i * 2 + 1]) } else { (0.0, 0.0) };
+                        let (l, r) = if i < n {
+                            (stereo[i * 2], stereo[i * 2 + 1])
+                        } else {
+                            (0.0, 0.0)
+                        };
                         write_frame(data, i, channels, l, r);
                     }
 
                     if let Some(dump) = &dump_cb {
-                        if let Ok(mut w) = dump.try_lock() { let _ = w.write_interleaved(stereo); }
+                        if let Ok(mut w) = dump.try_lock() {
+                            let _ = w.write_interleaved(stereo);
+                        }
                     }
                     let diagnostic = if timing_cb.is_some() && transition_count == 1 {
-                        fresh_manual_plan_diagnostic(diagnostic_before, engine.last_manual_plan_diagnostic(), transition_count)
-                    } else { None };
-                    let attribution = if diagnostic.is_some() { "manual_plan_generation_changed" } else { "automatic_or_ambiguous" };
+                        fresh_manual_plan_diagnostic(
+                            diagnostic_before,
+                            engine.last_manual_plan_diagnostic(),
+                            transition_count,
+                        )
+                    } else {
+                        None
+                    };
+                    let attribution = if diagnostic.is_some() {
+                        "manual_plan_generation_changed"
+                    } else {
+                        "automatic_or_ambiguous"
+                    };
                     for event in events {
                         if matches!(event, EngineEvent::TransitionStarted { .. }) {
                             if let Some(timing_started) = timing_started {
-                                let start_offset = if into == 0 { 0 } else { n.saturating_sub(into as usize) };
+                                let start_offset = if into == 0 {
+                                    0
+                                } else {
+                                    n.saturating_sub(into as usize)
+                                };
                                 let _ = event_tx.send(LiveEvent::TransitionObserved {
                                     output_frame: output_start + start_offset as u64,
-                                    elapsed: timing_started.elapsed(), diagnostic, attribution,
+                                    elapsed: timing_started.elapsed(),
+                                    diagnostic,
+                                    attribution,
                                 });
                             }
                         }
@@ -1339,13 +1417,21 @@ fn run_live(
                     }
                 }
                 if let (Some(timing), Some(callback_started)) = (&timing_cb, callback_started) {
-                    timing.observe_callback(callback_started.elapsed(), render_elapsed, frames as u64, n as u64, sample_rate);
+                    timing.observe_callback(
+                        callback_started.elapsed(),
+                        render_elapsed,
+                        frames as u64,
+                        n as u64,
+                        sample_rate,
+                    );
                 }
             },
             {
                 let mut throttle = StreamErrorThrottle::new(stream_error::DEFAULT_SUMMARY_INTERVAL);
                 move |err| {
-                    if let Some(timing) = &timing_error { timing.backend_error_count.fetch_add(1, Ordering::Relaxed); }
+                    if let Some(timing) = &timing_error {
+                        timing.backend_error_count.fetch_add(1, Ordering::Relaxed);
+                    }
                     if let Some(report) = throttle.record_with(Instant::now(), || err.to_string()) {
                         eprintln!("\r{}\r", report.to_line());
                     }
@@ -1425,7 +1511,9 @@ fn run_live(
     while !stop.load(Ordering::SeqCst) && !finished {
         match event_rx.recv_timeout(Duration::from_millis(200)) {
             Ok(LiveEvent::Engine(event)) => {
-                if matches!(event, EngineEvent::Finished) { finished = true; }
+                if matches!(event, EngineEvent::Finished) {
+                    finished = true;
+                }
                 let mut clock = play_elapsed.lock().unwrap_or_else(|e| e.into_inner());
                 print_event(&event, playlist_len, &mut clock, &mut analysis);
                 analysis.poll();
@@ -1433,8 +1521,18 @@ fn run_live(
             Ok(LiveEvent::NavSent { action, elapsed }) => {
                 nav_sends.push(TimingNav { action, elapsed });
             }
-            Ok(LiveEvent::TransitionObserved { output_frame, elapsed, diagnostic, attribution }) => {
-                transition_observations.push(TimingTransition { output_frame, elapsed, diagnostic, attribution });
+            Ok(LiveEvent::TransitionObserved {
+                output_frame,
+                elapsed,
+                diagnostic,
+                attribution,
+            }) => {
+                transition_observations.push(TimingTransition {
+                    output_frame,
+                    elapsed,
+                    diagnostic,
+                    attribution,
+                });
             }
             Err(RecvTimeoutError::Timeout) => {
                 analysis.poll();
@@ -1449,8 +1547,18 @@ fn run_live(
     while let Ok(event) = event_rx.try_recv() {
         match event {
             LiveEvent::NavSent { action, elapsed } => nav_sends.push(TimingNav { action, elapsed }),
-            LiveEvent::TransitionObserved { output_frame, elapsed, diagnostic, attribution } => {
-                transition_observations.push(TimingTransition { output_frame, elapsed, diagnostic, attribution });
+            LiveEvent::TransitionObserved {
+                output_frame,
+                elapsed,
+                diagnostic,
+                attribution,
+            } => {
+                transition_observations.push(TimingTransition {
+                    output_frame,
+                    elapsed,
+                    diagnostic,
+                    attribution,
+                });
             }
             LiveEvent::Engine(_) => {}
         }
@@ -1468,8 +1576,17 @@ fn run_live(
             stats.peak
         );
     }
-    if let (Some(path), Some(timing), Some(timing_started)) = (timing_report, timing, timing_started) {
-        write_live_timing_report(path, &timing, sample_rate, timing_started.elapsed(), nav_sends, transition_observations)?;
+    if let (Some(path), Some(timing), Some(timing_started)) =
+        (timing_report, timing, timing_started)
+    {
+        write_live_timing_report(
+            path,
+            &timing,
+            sample_rate,
+            timing_started.elapsed(),
+            nav_sends,
+            transition_observations,
+        )?;
         println!("wrote live timing report");
     }
     Ok(())
@@ -1532,7 +1649,12 @@ fn handle_key(
     }
 }
 
-fn send_nav(action: NavAction, nav_tx: &mpsc::SyncSender<NavAction>, timing_event_tx: Option<&mpsc::Sender<LiveEvent>>, timing_started: Option<Instant>) {
+fn send_nav(
+    action: NavAction,
+    nav_tx: &mpsc::SyncSender<NavAction>,
+    timing_event_tx: Option<&mpsc::Sender<LiveEvent>>,
+    timing_started: Option<Instant>,
+) {
     let elapsed = timing_started.map(|started| started.elapsed());
     if nav_tx.try_send(action).is_ok() {
         if let (Some(tx), Some(elapsed)) = (timing_event_tx, elapsed) {
@@ -1551,7 +1673,9 @@ fn nav_action_name(action: NavAction) -> &'static str {
     }
 }
 
-fn manual_plan_json(diagnostic: Option<funkot_core::engine::ManualPlanDiagnostic>) -> serde_json::Value {
+fn manual_plan_json(
+    diagnostic: Option<funkot_core::engine::ManualPlanDiagnostic>,
+) -> serde_json::Value {
     match diagnostic {
         Some(d) => json!({"generation": d.generation, "start": d.start, "entry": d.entry,
             "prev_nudge": d.prev_nudge, "next_main": d.next_main, "fade_in_end": d.fade_in_end,
@@ -1562,10 +1686,20 @@ fn manual_plan_json(diagnostic: Option<funkot_core::engine::ManualPlanDiagnostic
 }
 
 fn latest_prior_nav_elapsed(navs: &[TimingNav], transition: Duration) -> Option<Duration> {
-    navs.iter().filter(|nav| nav.elapsed <= transition).map(|nav| nav.elapsed).max()
+    navs.iter()
+        .filter(|nav| nav.elapsed <= transition)
+        .map(|nav| nav.elapsed)
+        .max()
 }
 
-fn write_live_timing_report(path: &Path, timing: &LiveTiming, sample_rate: u32, elapsed: Duration, nav_sends: Vec<TimingNav>, transitions: Vec<TimingTransition>) -> Result<()> {
+fn write_live_timing_report(
+    path: &Path,
+    timing: &LiveTiming,
+    sample_rate: u32,
+    elapsed: Duration,
+    nav_sends: Vec<TimingNav>,
+    transitions: Vec<TimingTransition>,
+) -> Result<()> {
     let count = timing.callback_count.load(Ordering::Relaxed);
     let min_frames = timing.callback_min_frames.load(Ordering::Relaxed);
     let report = json!({
@@ -1601,35 +1735,70 @@ mod live_timing_tests {
 
     fn diagnostic(generation: u64) -> funkot_core::engine::ManualPlanDiagnostic {
         funkot_core::engine::ManualPlanDiagnostic {
-            generation, start: 0, entry: 0, prev_nudge: 0, next_main: 0,
-            fade_in_end: 0, fade_out_start: 0, fade_out_end: 0, simple: false, reason: "test",
+            generation,
+            start: 0,
+            entry: 0,
+            prev_nudge: 0,
+            next_main: 0,
+            fade_in_end: 0,
+            fade_out_start: 0,
+            fade_out_end: 0,
+            simple: false,
+            reason: "test",
         }
     }
 
     #[test]
     fn latest_prior_nav_uses_timestamps_not_channel_arrival_order() {
         let navs = [
-            TimingNav { action: NavAction::TransitionToNext, elapsed: Duration::from_millis(100) },
-            TimingNav { action: NavAction::RestartCurrent, elapsed: Duration::from_millis(300) },
+            TimingNav {
+                action: NavAction::TransitionToNext,
+                elapsed: Duration::from_millis(100),
+            },
+            TimingNav {
+                action: NavAction::RestartCurrent,
+                elapsed: Duration::from_millis(300),
+            },
         ];
-        assert_eq!(latest_prior_nav_elapsed(&navs, Duration::from_millis(250)), Some(Duration::from_millis(100)));
-        assert_eq!(latest_prior_nav_elapsed(&navs, Duration::from_millis(400)), Some(Duration::from_millis(300)));
+        assert_eq!(
+            latest_prior_nav_elapsed(&navs, Duration::from_millis(250)),
+            Some(Duration::from_millis(100))
+        );
+        assert_eq!(
+            latest_prior_nav_elapsed(&navs, Duration::from_millis(400)),
+            Some(Duration::from_millis(300))
+        );
     }
 
     #[test]
     fn timing_report_rejects_offline_render_mode() {
         assert!(Args::try_parse_from([
-            "funkot-autodj", "track.wav", "--render", "out.wav", "--timing-report", "timing.json",
-        ]).is_err());
+            "funkot-autodj",
+            "track.wav",
+            "--render",
+            "out.wav",
+            "--timing-report",
+            "timing.json",
+        ])
+        .is_err());
     }
 
     #[test]
     fn diagnostic_attribution_requires_new_generation_and_one_transition() {
         let stale = diagnostic(7);
         let fresh = diagnostic(8);
-        assert_eq!(fresh_manual_plan_diagnostic(Some(stale), Some(stale), 1), None);
-        assert_eq!(fresh_manual_plan_diagnostic(Some(stale), Some(fresh), 2), None);
-        assert_eq!(fresh_manual_plan_diagnostic(Some(stale), Some(fresh), 1), Some(fresh));
+        assert_eq!(
+            fresh_manual_plan_diagnostic(Some(stale), Some(stale), 1),
+            None
+        );
+        assert_eq!(
+            fresh_manual_plan_diagnostic(Some(stale), Some(fresh), 2),
+            None
+        );
+        assert_eq!(
+            fresh_manual_plan_diagnostic(Some(stale), Some(fresh), 1),
+            Some(fresh)
+        );
     }
 }
 
@@ -1815,10 +1984,7 @@ fn render_label_clips(
         let buf = decode_file(path).map_err(|e| anyhow::anyhow!("{e}"))?;
         let analysis =
             cache::get_or_analyze(path, cache_dir, &buf).map_err(|e| anyhow::anyhow!("{e}"))?;
-        let stem = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("track");
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("track");
 
         let mut n = 0usize;
         let mut side_grids = label_session::SideGrids::default();
@@ -1834,8 +2000,7 @@ fn render_label_clips(
                     click_opts,
                     grid,
                 );
-                let clip_path =
-                    out_dir.join(format!("{stem}_{}_{bars:03}bars.wav", side.label()));
+                let clip_path = out_dir.join(format!("{stem}_{}_{bars:03}bars.wav", side.label()));
                 let mut w = WavStreamWriter::create(&clip_path, buf.sample_rate, WavFormat::F32)?;
                 w.write_interleaved(&clip)?;
                 w.finalize()?;
@@ -1904,9 +2069,11 @@ mod prepare_clip_for_playback_tests {
     #[test]
     fn matching_rates_and_unit_speed_pass_through_unchanged() {
         let clip = stereo_sine(2_000, 440.0, 44_100, 0.5);
-        let out =
-            prepare_clip_for_playback(clip.clone(), 44_100, 44_100, 1.0, PitchMode::Preserve);
-        assert_eq!(out, clip, "same source/device rate and speed 1.0 must be a no-op");
+        let out = prepare_clip_for_playback(clip.clone(), 44_100, 44_100, 1.0, PitchMode::Preserve);
+        assert_eq!(
+            out, clip,
+            "same source/device rate and speed 1.0 must be a no-op"
+        );
     }
 
     #[test]
@@ -1980,8 +2147,7 @@ mod prepare_clip_for_playback_tests {
     fn preserve_and_shift_agree_on_output_length() {
         let sr = 44_100;
         let clip = stereo_sine(sr as usize, 440.0, sr, 0.5);
-        let preserve =
-            prepare_clip_for_playback(clip.clone(), sr, sr, 1.10, PitchMode::Preserve);
+        let preserve = prepare_clip_for_playback(clip.clone(), sr, sr, 1.10, PitchMode::Preserve);
         let shift = prepare_clip_for_playback(clip, sr, sr, 1.10, PitchMode::Shift);
 
         let preserve_frames = preserve.len() / 2;
@@ -2014,7 +2180,10 @@ mod prepare_clip_for_playback_tests {
         let mut samples = vec![0.5f32, -0.3, 0.1, -0.5];
         let before = samples.clone();
         clamp_playback_peak(&mut samples);
-        assert_eq!(samples, before, "peak 0.5 is under the ceiling; must be a no-op");
+        assert_eq!(
+            samples, before,
+            "peak 0.5 is under the ceiling; must be a no-op"
+        );
     }
 }
 
@@ -2287,7 +2456,10 @@ mod note_from_bytes_tests {
 
     #[test]
     fn keeps_multibyte_text_and_strips_the_newline() {
-        assert_eq!(note_from_bytes("1\u{5c0f}\u{7bc0}\u{9045}\u{3044}\n".as_bytes()), "1小節遅い");
+        assert_eq!(
+            note_from_bytes("1\u{5c0f}\u{7bc0}\u{9045}\u{3044}\n".as_bytes()),
+            "1小節遅い"
+        );
         assert_eq!(note_from_bytes(b"plain\r\n"), "plain");
         assert_eq!(note_from_bytes(b""), "");
     }
@@ -2401,8 +2573,10 @@ fn save_pending_note(
         None,
         session.note(),
     )?;
-    let fmt =
-        |v: Option<u32>| v.map(|v| v.to_string()).unwrap_or_else(|| "unlabeled".to_string());
+    let fmt = |v: Option<u32>| {
+        v.map(|v| v.to_string())
+            .unwrap_or_else(|| "unlabeled".to_string())
+    };
     println!(
         "\r  note saved for {} (intro={}, outro={})\r",
         file_name(path),
@@ -2422,11 +2596,16 @@ struct ClipCache {
 
 impl ClipCache {
     fn new() -> Self {
-        Self { entries: Vec::new() }
+        Self {
+            entries: Vec::new(),
+        }
     }
 
     fn get(&self, key: &ClipKey) -> Option<Vec<f32>> {
-        self.entries.iter().find(|(k, _)| k == key).map(|(_, clip)| clip.clone())
+        self.entries
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, clip)| clip.clone())
     }
 
     fn contains(&self, key: &ClipKey) -> bool {
@@ -2536,13 +2715,25 @@ fn build_or_cached_clip(
     pitch_mode: PitchMode,
 ) -> Vec<f32> {
     let side = session.current_side();
-    let key: ClipKey = (side, session.current_bars(), session.context_half_width_bars());
+    let key: ClipKey = (
+        side,
+        session.current_bars(),
+        session.context_half_width_bars(),
+    );
     if let Some(clip) = cache.lock().unwrap().get(&key) {
         return clip;
     }
     let grid = side_grids.get(buf, analysis, side);
-    let clip =
-        build_and_prepare_clip(buf, analysis, key, grid, click_opts, device_rate, rate, pitch_mode);
+    let clip = build_and_prepare_clip(
+        buf,
+        analysis,
+        key,
+        grid,
+        click_opts,
+        device_rate,
+        rate,
+        pitch_mode,
+    );
     cache.lock().unwrap().insert(key, clip.clone());
     clip
 }
@@ -2558,7 +2749,10 @@ fn send_prefetch_requests(
     let half_width = session.context_half_width_bars();
     let grid = side_grids.get(buf, analysis, side);
     for bars in session.neighbour_bars() {
-        let _ = tx.send(PrefetchRequest { key: (side, bars, half_width), grid });
+        let _ = tx.send(PrefetchRequest {
+            key: (side, bars, half_width),
+            grid,
+        });
     }
 }
 
@@ -2685,7 +2879,13 @@ fn run_label_sections_interactive(
                         rate,
                         pitch_mode,
                     ));
-                    send_prefetch_requests(&session, &buf, &analysis, &mut side_grids, &prefetch_tx);
+                    send_prefetch_requests(
+                        &session,
+                        &buf,
+                        &analysis,
+                        &mut side_grids,
+                        &prefetch_tx,
+                    );
                     print_label_status(&session);
                 }
                 LabelOutcome::Skip => {
@@ -2767,7 +2967,10 @@ fn load_survey_judged(path: &Path) -> Result<std::collections::HashSet<String>> 
     }
     let contents = std::fs::read_to_string(path)
         .with_context(|| format!("cannot read survey file '{}'", path.display()))?;
-    Ok(parse_survey_rows(&contents).into_iter().map(|r| r.hash).collect())
+    Ok(parse_survey_rows(&contents)
+        .into_iter()
+        .map(|r| r.hash)
+        .collect())
 }
 
 fn sanitize_survey_field(s: &str) -> String {
@@ -2781,7 +2984,9 @@ fn append_survey_verdict(path: &Path, hash: &str, file_name: &str, verdict: &str
                 .with_context(|| format!("mkdir {}", parent.display()))?;
         }
     }
-    let need_header = std::fs::metadata(path).map(|m| m.len() == 0).unwrap_or(true);
+    let need_header = std::fs::metadata(path)
+        .map(|m| m.len() == 0)
+        .unwrap_or(true);
     let mut f = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -2894,7 +3099,11 @@ bbbb2222\ttrack-b.flac\thalf
     fn parse_survey_rows_keeps_every_row_when_the_header_is_missing() {
         let text = "aaaa1111\ttrack-a.flac\tok\nbbbb2222\ttrack-b.flac\thalf\n";
         let rows = parse_survey_rows(text);
-        assert_eq!(rows.len(), 2, "a headerless file must not lose its first row");
+        assert_eq!(
+            rows.len(),
+            2,
+            "a headerless file must not lose its first row"
+        );
         assert_eq!(rows[0].hash, "aaaa1111");
     }
 
@@ -2957,9 +3166,7 @@ mod survey_cli_tests {
     #[test]
     fn click_flags_need_one_of_the_two_click_modes() {
         assert!(Args::try_parse_from(["funkot-autodj", "--click-db", "12", "a.flac"]).is_err());
-        assert!(
-            Args::try_parse_from(["funkot-autodj", "--click-duck-db", "6", "a.flac"]).is_err()
-        );
+        assert!(Args::try_parse_from(["funkot-autodj", "--click-duck-db", "6", "a.flac"]).is_err());
         assert!(Args::try_parse_from([
             "funkot-autodj",
             "--survey",
@@ -3003,13 +3210,34 @@ mod map_survey_key_tests {
 
     #[test]
     fn maps_the_documented_keys() {
-        assert_eq!(map_survey_key(press(KeyCode::Char('o'))), Some(SurveyKey::Ok));
-        assert_eq!(map_survey_key(press(KeyCode::Char('O'))), Some(SurveyKey::Ok));
-        assert_eq!(map_survey_key(press(KeyCode::Char('h'))), Some(SurveyKey::Half));
-        assert_eq!(map_survey_key(press(KeyCode::Char('?'))), Some(SurveyKey::Unknown));
-        assert_eq!(map_survey_key(press(KeyCode::Char('r'))), Some(SurveyKey::Replay));
-        assert_eq!(map_survey_key(press(KeyCode::Char('s'))), Some(SurveyKey::Skip));
-        assert_eq!(map_survey_key(press(KeyCode::Char('q'))), Some(SurveyKey::Quit));
+        assert_eq!(
+            map_survey_key(press(KeyCode::Char('o'))),
+            Some(SurveyKey::Ok)
+        );
+        assert_eq!(
+            map_survey_key(press(KeyCode::Char('O'))),
+            Some(SurveyKey::Ok)
+        );
+        assert_eq!(
+            map_survey_key(press(KeyCode::Char('h'))),
+            Some(SurveyKey::Half)
+        );
+        assert_eq!(
+            map_survey_key(press(KeyCode::Char('?'))),
+            Some(SurveyKey::Unknown)
+        );
+        assert_eq!(
+            map_survey_key(press(KeyCode::Char('r'))),
+            Some(SurveyKey::Replay)
+        );
+        assert_eq!(
+            map_survey_key(press(KeyCode::Char('s'))),
+            Some(SurveyKey::Skip)
+        );
+        assert_eq!(
+            map_survey_key(press(KeyCode::Char('q'))),
+            Some(SurveyKey::Quit)
+        );
     }
 
     #[test]
@@ -3152,7 +3380,9 @@ fn run_survey(
 fn gen_test_fixtures(dir: &Path) -> Result<()> {
     use funkot_core::analysis::analyze;
     use funkot_core::owned_wav::Checkout;
-    use funkot_core::testutil::{synth_track, synth_track_with_options, write_wav_file, SynthOptions};
+    use funkot_core::testutil::{
+        synth_track, synth_track_with_options, write_wav_file, SynthOptions,
+    };
     use serde_json::json;
     use std::time::SystemTime;
 

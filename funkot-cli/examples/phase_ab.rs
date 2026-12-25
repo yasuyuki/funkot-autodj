@@ -18,8 +18,8 @@ use std::time::SystemTime;
 
 use funkot_cli::label_session::{
     bar_frames_for, boundary_frame_on_grid, build_candidate_clip_on_grid, click_grid,
-    locked_boundary_on_grid, music_end_bar, outro_beat_phase_shift, ClickGrid, ClickOptions,
-    Side, NORMAL_HALF_WIDTH_BARS,
+    locked_boundary_on_grid, music_end_bar, outro_beat_phase_shift, ClickGrid, ClickOptions, Side,
+    NORMAL_HALF_WIDTH_BARS,
 };
 use funkot_cli::wav_write::{WavFormat, WavStreamWriter};
 use funkot_core::owned_wav::{Checkout, Opened};
@@ -82,12 +82,9 @@ fn render(
 
     match side {
         Side::Outro => {
-            let applied =
-                music_end_bar(&buf, &analysis, bar_frames_for(&analysis, Side::Outro), 0)
-                    .map(|end_bar| {
-                        outro_beat_phase_shift(&buf, &analysis, grid.bar_frames, end_bar)
-                    })
-                    .unwrap_or(0);
+            let applied = music_end_bar(&buf, &analysis, bar_frames_for(&analysis, Side::Outro), 0)
+                .map(|end_bar| outro_beat_phase_shift(&buf, &analysis, grid.bar_frames, end_bar))
+                .unwrap_or(0);
             println!("{stem}  (grid already applies +{applied} beat)");
         }
         Side::Intro => {

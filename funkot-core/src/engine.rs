@@ -12,9 +12,9 @@
 //! load. Realtime automatic transitions fall back to the nominal entry when the
 //! worker is late (no in-callback align); offline render still computes sync.
 
-use std::collections::VecDeque;
 #[cfg(test)]
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
@@ -27,8 +27,8 @@ use sha2::{Digest, Sha256};
 
 use crate::analysis::{local_grid_continuous, local_sync_span, refine_groove_phase};
 use crate::filter::StereoHighPass;
-use crate::pcm::{Interleaved, Pcm};
 use crate::first_live::{self, FailedPermit, PreviewWait};
+use crate::pcm::{Interleaved, Pcm};
 use crate::stretch::{self, position_scale};
 use crate::{cache, decode, EngineOptions, Error, Result, BEATS_PER_BAR, MAIN_GAP_BARS};
 
@@ -55,7 +55,11 @@ pub enum NavAction {
 /// with [`EngineOptions::output_sample_rate`].
 #[derive(Debug, Clone)]
 pub enum EngineEvent {
-    TrackStarted { index: usize, path: PathBuf, entry_frame_out: u64 },
+    TrackStarted {
+        index: usize,
+        path: PathBuf,
+        entry_frame_out: u64,
+    },
     /// `navigation` is the request this transition carries out, or `None` when
     /// the engine started it on its own at the outro.
     TransitionStarted {
@@ -64,7 +68,11 @@ pub enum EngineEvent {
         entry_frame_out: u64,
         navigation: Option<NavAction>,
     },
-    TrackFailed { index: usize, path: PathBuf, message: String },
+    TrackFailed {
+        index: usize,
+        path: PathBuf,
+        message: String,
+    },
     Finished,
 }
 
@@ -138,7 +146,9 @@ pub struct FirstLiveReplayEvidence {
 }
 
 impl FirstLiveReplayEvidence {
-    pub fn is_comparable(&self) -> bool { self.build_revision != [0; 20] }
+    pub fn is_comparable(&self) -> bool {
+        self.build_revision != [0; 20]
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -166,12 +176,21 @@ struct FirstLivePreparation {
 
 impl FirstLivePreparation {
     fn from_analysis(analysis: &crate::TrackAnalysis) -> Self {
-        Self { intro_bpm_bits: analysis.intro_bpm.to_bits().to_le_bytes(), first_downbeat: analysis.first_downbeat,
-            outro_start: analysis.outro_start, intro_bars: analysis.intro_bars, outro_bars: analysis.outro_bars,
-            gain_db_bits: analysis.gain_db.to_bits().to_le_bytes() }
+        Self {
+            intro_bpm_bits: analysis.intro_bpm.to_bits().to_le_bytes(),
+            first_downbeat: analysis.first_downbeat,
+            outro_start: analysis.outro_start,
+            intro_bars: analysis.intro_bars,
+            outro_bars: analysis.outro_bars,
+            gain_db_bits: analysis.gain_db.to_bits().to_le_bytes(),
+        }
     }
-    fn intro_bpm(&self) -> f64 { f64::from_bits(u64::from_le_bytes(self.intro_bpm_bits)) }
-    fn gain_db(&self) -> f64 { f64::from_bits(u64::from_le_bytes(self.gain_db_bits)) }
+    fn intro_bpm(&self) -> f64 {
+        f64::from_bits(u64::from_le_bytes(self.intro_bpm_bits))
+    }
+    fn gain_db(&self) -> f64 {
+        f64::from_bits(u64::from_le_bytes(self.gain_db_bits))
+    }
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -200,26 +219,38 @@ struct FirstLiveReplayRecipeWire {
 
 impl FirstLiveReplayRecipe {
     /// Whether production emitted a separate head preview before the full track.
-    pub fn has_preview(&self) -> bool { self.has_preview }
+    pub fn has_preview(&self) -> bool {
+        self.has_preview
+    }
 
     pub fn from_recorded_json(json: &[u8]) -> Result<Self> {
         let wire: FirstLiveReplayRecipeWire = serde_json::from_slice(json)
             .map_err(|e| Error::Engine(format!("invalid first-live recipe: {e}")))?;
-        let recipe = Self { occurrence_index: wire.occurrence_index, decoded_input_sha256: wire.decoded_input_sha256,
-            input_sample_rate: wire.input_sample_rate, input_frames: wire.input_frames,
-            preview: wire.preview, full: wire.full, has_preview: wire.has_preview,
-            preview_used_provisional: wire.preview_used_provisional };
+        let recipe = Self {
+            occurrence_index: wire.occurrence_index,
+            decoded_input_sha256: wire.decoded_input_sha256,
+            input_sample_rate: wire.input_sample_rate,
+            input_frames: wire.input_frames,
+            preview: wire.preview,
+            full: wire.full,
+            has_preview: wire.has_preview,
+            preview_used_provisional: wire.preview_used_provisional,
+        };
         recipe.validate()?;
         Ok(recipe)
     }
 
     fn validate(&self) -> Result<()> {
         if self.input_sample_rate == 0 || self.input_frames == 0 {
-            return Err(Error::Engine("invalid first-live recipe input geometry".into()));
+            return Err(Error::Engine(
+                "invalid first-live recipe input geometry".into(),
+            ));
         }
         for snapshot in [&self.preview, &self.full] {
-            if !snapshot.intro_bpm().is_finite() || snapshot.intro_bpm() <= 0.0
-                || !snapshot.gain_db().is_finite() {
+            if !snapshot.intro_bpm().is_finite()
+                || snapshot.intro_bpm() <= 0.0
+                || !snapshot.gain_db().is_finite()
+            {
                 return Err(Error::Engine("invalid first-live recipe analysis".into()));
             }
         }
@@ -352,39 +383,60 @@ struct PhaseAlignGeometry {
 }
 
 fn phase_align_geometry(
-    prev_frames: usize, prev_start: u64, next_frames: usize, next_entry: u64,
-    sample_rate: u32, beat_frames: f64,
+    prev_frames: usize,
+    prev_start: u64,
+    next_frames: usize,
+    next_entry: u64,
+    sample_rate: u32,
+    beat_frames: f64,
 ) -> Option<PhaseAlignGeometry> {
-    if sample_rate == 0 || !(beat_frames.is_finite() && beat_frames > 1.0)
-        || prev_frames < PHASE_ALIGN_HOP * 4 || next_frames < PHASE_ALIGN_HOP * 4 {
+    if sample_rate == 0
+        || !(beat_frames.is_finite() && beat_frames > 1.0)
+        || prev_frames < PHASE_ALIGN_HOP * 4
+        || next_frames < PHASE_ALIGN_HOP * 4
+    {
         return None;
     }
     let hops_per_beat = beat_frames / PHASE_ALIGN_HOP as f64;
-    if !(hops_per_beat.is_finite() && hops_per_beat > 1.0) { return None; }
+    if !(hops_per_beat.is_finite() && hops_per_beat > 1.0) {
+        return None;
+    }
     let max_lag_hops = (PHASE_ALIGN_FINE_BEATS * hops_per_beat).floor() as usize;
     let full_win_hops = ((PHASE_ALIGN_BARS as f64) * f64::from(BEATS_PER_BAR) * hops_per_beat)
-        .round().max(16.0) as usize;
+        .round()
+        .max(16.0) as usize;
     let full_need_frames = (full_win_hops + max_lag_hops) * PHASE_ALIGN_HOP;
-    let avail = prev_frames.saturating_sub(prev_start as usize)
+    let avail = prev_frames
+        .saturating_sub(prev_start as usize)
         .min(next_frames.saturating_sub(next_entry as usize));
     let (win_hops, need_frames) = if avail >= full_need_frames {
         (full_win_hops, full_need_frames)
     } else {
         let min_lag_frames = max_lag_hops * PHASE_ALIGN_HOP;
         let min_win_frames = (2.0 * beat_frames).round() as usize;
-        if avail < min_lag_frames + min_win_frames { return None; }
+        if avail < min_lag_frames + min_win_frames {
+            return None;
+        }
         let w_hops = ((avail - min_lag_frames) / PHASE_ALIGN_HOP).max(8);
         (w_hops, (w_hops + max_lag_hops) * PHASE_ALIGN_HOP)
     };
-    Some(PhaseAlignGeometry { hops_per_beat, max_lag_hops, win_hops,
-        need_frames, need_hops: need_frames / PHASE_ALIGN_HOP })
+    Some(PhaseAlignGeometry {
+        hops_per_beat,
+        max_lag_hops,
+        win_hops,
+        need_frames,
+        need_hops: need_frames / PHASE_ALIGN_HOP,
+    })
 }
 
 fn phase_envelopes(mono: &[f32], sample_rate: u32) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
     let kick = band_energy_envelope(mono, sample_rate, PHASE_ALIGN_HOP, BandKind::Kick);
     let hat = band_energy_envelope(mono, sample_rate, PHASE_ALIGN_HOP, BandKind::Hat);
-    let groove = kick.iter().zip(&hat)
-        .map(|(kick, hat)| kick + PHASE_ALIGN_HAT_WEIGHT * hat).collect();
+    let groove = kick
+        .iter()
+        .zip(&hat)
+        .map(|(kick, hat)| kick + PHASE_ALIGN_HAT_WEIGHT * hat)
+        .collect();
     (kick, hat, groove)
 }
 
@@ -400,25 +452,47 @@ pub(crate) struct PreparedPhaseReference {
 
 impl PreparedPhaseReference {
     pub(crate) fn new(
-        prev_interleaved: &(impl Interleaved + ?Sized), prev_start: u64, sample_rate: u32, beat_frames: f64,
+        prev_interleaved: &(impl Interleaved + ?Sized),
+        prev_start: u64,
+        sample_rate: u32,
+        beat_frames: f64,
     ) -> Option<Self> {
         let prev_frames = prev_interleaved.sample_count() / 2;
-        if sample_rate == 0 || !(beat_frames.is_finite() && beat_frames > 1.0)
-            || prev_frames < PHASE_ALIGN_HOP * 4 { return None; }
+        if sample_rate == 0
+            || !(beat_frames.is_finite() && beat_frames > 1.0)
+            || prev_frames < PHASE_ALIGN_HOP * 4
+        {
+            return None;
+        }
         let hops_per_beat = beat_frames / PHASE_ALIGN_HOP as f64;
-        if !(hops_per_beat.is_finite() && hops_per_beat > 1.0) { return None; }
+        if !(hops_per_beat.is_finite() && hops_per_beat > 1.0) {
+            return None;
+        }
         let max_lag_hops = (PHASE_ALIGN_FINE_BEATS * hops_per_beat).floor() as usize;
         let win_hops = ((PHASE_ALIGN_BARS as f64) * f64::from(BEATS_PER_BAR) * hops_per_beat)
-            .round().max(16.0) as usize;
+            .round()
+            .max(16.0) as usize;
         let max_frames = (win_hops + max_lag_hops) * PHASE_ALIGN_HOP;
-        let cached_frames = prev_frames.saturating_sub(prev_start as usize).min(max_frames);
+        let cached_frames = prev_frames
+            .saturating_sub(prev_start as usize)
+            .min(max_frames);
         let mono = mono_slice(prev_interleaved, prev_start as usize, cached_frames);
         let (kick, hat, groove) = phase_envelopes(&mono, sample_rate);
-        Some(Self { prev_frames, prev_start, sample_rate, beat_frames, kick, hat, groove })
+        Some(Self {
+            prev_frames,
+            prev_start,
+            sample_rate,
+            beat_frames,
+            kick,
+            hat,
+            groove,
+        })
     }
 
     pub(crate) fn align(
-        &self, next_interleaved: &(impl Interleaved + ?Sized), next_entry: u64,
+        &self,
+        next_interleaved: &(impl Interleaved + ?Sized),
+        next_entry: u64,
     ) -> (u64, f64, u64) {
         align_next_entry_with_reference(self, next_interleaved, next_entry)
     }
@@ -440,8 +514,15 @@ pub fn align_next_entry_scored(
     let prev_frames = prev_interleaved.sample_count() / 2;
     let next_frames = next_interleaved.sample_count() / 2;
     let Some(geometry) = phase_align_geometry(
-        prev_frames, prev_start, next_frames, next_entry, sample_rate, beat_frames,
-    ) else { return (next_entry, 0.0, 0); };
+        prev_frames,
+        prev_start,
+        next_frames,
+        next_entry,
+        sample_rate,
+        beat_frames,
+    ) else {
+        return (next_entry, 0.0, 0);
+    };
     let prev_mono = mono_slice(prev_interleaved, prev_start as usize, geometry.need_frames);
     let next_mono = mono_slice(next_interleaved, next_entry as usize, geometry.need_frames);
     if prev_mono.len() < geometry.need_frames || next_mono.len() < geometry.need_frames {
@@ -449,37 +530,85 @@ pub fn align_next_entry_scored(
     }
     let (prev_kick, prev_hat, prev_groove) = phase_envelopes(&prev_mono, sample_rate);
     let (next_kick, next_hat, next_groove) = phase_envelopes(&next_mono, sample_rate);
-    align_next_entry_from_envelopes(next_entry, prev_frames, prev_start, next_frames,
-        beat_frames, geometry, &prev_kick, &prev_hat, &prev_groove,
-        &next_kick, &next_hat, &next_groove)
+    align_next_entry_from_envelopes(
+        next_entry,
+        prev_frames,
+        prev_start,
+        next_frames,
+        beat_frames,
+        geometry,
+        &prev_kick,
+        &prev_hat,
+        &prev_groove,
+        &next_kick,
+        &next_hat,
+        &next_groove,
+    )
 }
 
 fn align_next_entry_with_reference(
-    reference: &PreparedPhaseReference, next_interleaved: &(impl Interleaved + ?Sized), next_entry: u64,
+    reference: &PreparedPhaseReference,
+    next_interleaved: &(impl Interleaved + ?Sized),
+    next_entry: u64,
 ) -> (u64, f64, u64) {
     let prev_frames = reference.prev_frames;
     let next_frames = next_interleaved.sample_count() / 2;
-    let Some(geometry) = phase_align_geometry(prev_frames, reference.prev_start, next_frames,
-        next_entry, reference.sample_rate, reference.beat_frames)
-    else { return (next_entry, 0.0, 0); };
+    let Some(geometry) = phase_align_geometry(
+        prev_frames,
+        reference.prev_start,
+        next_frames,
+        next_entry,
+        reference.sample_rate,
+        reference.beat_frames,
+    ) else {
+        return (next_entry, 0.0, 0);
+    };
     let next_mono = mono_slice(next_interleaved, next_entry as usize, geometry.need_frames);
-    if next_mono.len() < geometry.need_frames { return (next_entry, 0.0, 0); }
+    if next_mono.len() < geometry.need_frames {
+        return (next_entry, 0.0, 0);
+    }
     let (next_kick, next_hat, next_groove) = phase_envelopes(&next_mono, reference.sample_rate);
-    align_next_entry_from_envelopes(next_entry, prev_frames, reference.prev_start, next_frames,
-        reference.beat_frames, geometry, &reference.kick, &reference.hat, &reference.groove,
-        &next_kick, &next_hat, &next_groove)
+    align_next_entry_from_envelopes(
+        next_entry,
+        prev_frames,
+        reference.prev_start,
+        next_frames,
+        reference.beat_frames,
+        geometry,
+        &reference.kick,
+        &reference.hat,
+        &reference.groove,
+        &next_kick,
+        &next_hat,
+        &next_groove,
+    )
 }
 
-#[allow(clippy::too_many_arguments, reason = "two decks' positions and envelope triples")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "two decks' positions and envelope triples"
+)]
 fn align_next_entry_from_envelopes(
-    next_entry: u64, prev_frames: usize, prev_start: u64, next_frames: usize,
-    beat_frames: f64, geometry: PhaseAlignGeometry,
-    prev_kick: &[f64], prev_hat: &[f64], prev_groove: &[f64],
-    next_kick: &[f64], next_hat: &[f64], next_groove: &[f64],
+    next_entry: u64,
+    prev_frames: usize,
+    prev_start: u64,
+    next_frames: usize,
+    beat_frames: f64,
+    geometry: PhaseAlignGeometry,
+    prev_kick: &[f64],
+    prev_hat: &[f64],
+    prev_groove: &[f64],
+    next_kick: &[f64],
+    next_hat: &[f64],
+    next_groove: &[f64],
 ) -> (u64, f64, u64) {
-    if prev_kick.len() < geometry.need_hops || prev_hat.len() < geometry.need_hops
-        || prev_groove.len() < geometry.need_hops || next_kick.len() < geometry.need_hops
-        || next_hat.len() < geometry.need_hops || next_groove.len() < geometry.need_hops {
+    if prev_kick.len() < geometry.need_hops
+        || prev_hat.len() < geometry.need_hops
+        || prev_groove.len() < geometry.need_hops
+        || next_kick.len() < geometry.need_hops
+        || next_hat.len() < geometry.need_hops
+        || next_groove.len() < geometry.need_hops
+    {
         return (next_entry, 0.0, 0);
     }
     let fine_radius = geometry.max_lag_hops as i64;
@@ -562,7 +691,10 @@ fn align_next_entry_from_envelopes(
 ///
 /// Returns `(next_entry, prev_nudge_frames)` — the nudge skips a few frames of
 /// the previous deck when next cannot move earlier (intro already at head).
-#[allow(clippy::too_many_arguments, reason = "public signature used by diagnostics")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "public signature used by diagnostics"
+)]
 pub fn align_next_entry_with_phase_hypotheses(
     prev_interleaved: &(impl Interleaved + ?Sized),
     prev_start: u64,
@@ -592,12 +724,9 @@ pub fn align_next_entry_with_phase_hypotheses(
         }
     }
 
-    let Some(reference) = PreparedPhaseReference::new(
-        prev_interleaved,
-        prev_start,
-        sample_rate,
-        beat_frames,
-    ) else {
+    let Some(reference) =
+        PreparedPhaseReference::new(prev_interleaved, prev_start, sample_rate, beat_frames)
+    else {
         return (nominal_entry, 0);
     };
 
@@ -633,7 +762,13 @@ fn mono_slice(interleaved: &(impl Interleaved + ?Sized), start: usize, n: usize)
     if start >= end {
         return Vec::new();
     }
-    interleaved.window(start * 2..end * 2).as_chunks::<2>().0.iter().map(|s| 0.5 * (s[0] + s[1])).collect()
+    interleaved
+        .window(start * 2..end * 2)
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|s| 0.5 * (s[0] + s[1]))
+        .collect()
 }
 
 #[derive(Clone, Copy)]
@@ -752,7 +887,11 @@ enum LoaderMsg {
     Ready(PreparedTrack, Option<FirstLiveProvenance>),
     Upgrade(PreparedTrack, Option<FirstLiveProvenance>),
     // A path/index can repeat after a revoke or a playlist wrap.
-    Extend { previous: Weak<Pcm>, track: PreparedTrack, first: bool },
+    Extend {
+        previous: Weak<Pcm>,
+        track: PreparedTrack,
+        first: bool,
+    },
     Failed {
         index: usize,
         path: PathBuf,
@@ -940,58 +1079,90 @@ struct ManualRequest {
 }
 
 #[derive(Clone, Copy)]
-struct ManualDemand { generation: u64, action: NavAction }
+struct ManualDemand {
+    generation: u64,
+    action: NavAction,
+}
 
 fn manual_key(action: NavAction, active: &PreparedTrack, target: &PreparedTrack) -> ManualKey {
     ManualKey {
-        action, active_path: active.path.clone(), active_index: active.playlist_index,
-        active_ptr: Arc::as_ptr(&active.samples) as usize, active_frames: active.frames,
-        active_first: active.first_downbeat_out, active_preview: active.preview,
+        action,
+        active_path: active.path.clone(),
+        active_index: active.playlist_index,
+        active_ptr: Arc::as_ptr(&active.samples) as usize,
+        active_frames: active.frames,
+        active_first: active.first_downbeat_out,
+        active_preview: active.preview,
         target_path: target.path.clone(),
-        target_index: target.playlist_index, target_ptr: Arc::as_ptr(&target.samples) as usize,
-        target_frames: target.frames, target_first: target.first_downbeat_out,
-        target_intro: target.intro_bars, target_preview: target.preview,
+        target_index: target.playlist_index,
+        target_ptr: Arc::as_ptr(&target.samples) as usize,
+        target_frames: target.frames,
+        target_first: target.first_downbeat_out,
+        target_intro: target.intro_bars,
+        target_preview: target.preview,
     }
 }
 
 fn build_manual_plan(request: ManualRequest) -> ManualPlan {
     let simple_at = |reason, entry: u64| {
         let entry = entry.min(request.key.target_frames.saturating_sub(1));
-        let available = request.key.active_frames.saturating_sub(request.playhead)
+        let available = request
+            .key
+            .active_frames
+            .saturating_sub(request.playhead)
             .min(request.key.target_frames.saturating_sub(entry));
         let fade = bar_to_frames(request.fade_bars.max(1), request.bar_frames).min(available);
-        ManualPlan { generation: request.generation, key: request.key.clone(),
-            start: request.playhead, entry, prev_nudge: 0,
-            fade_in_end: fade, fade_out_start: 0, fade_out_end: fade,
+        ManualPlan {
+            generation: request.generation,
+            key: request.key.clone(),
+            start: request.playhead,
+            entry,
+            prev_nudge: 0,
+            fade_in_end: fade,
+            fade_out_start: 0,
+            fade_out_end: fade,
             target_horizon: fade,
-            simple: true, reason }
+            simple: true,
+            reason,
+        }
     };
     let simple = |reason| simple_at(reason, request.key.target_first);
     let beat = request.bar_frames / BEATS_PER_BAR as f64;
-    if request.key.active_preview || request.key.target_preview || !(beat.is_finite() && beat > 0.0)
+    if request.key.active_preview
+        || request.key.target_preview
+        || !(beat.is_finite() && beat > 0.0)
         || request.key.active_first >= request.key.active_frames
-        || request.key.target_first >= request.key.target_frames {
+        || request.key.target_first >= request.key.target_frames
+    {
         return simple("unprepared material");
     }
-    let target_main = request.key.target_first.saturating_add(bar_to_frames(
-        request.key.target_intro, request.bar_frames,
-    ));
+    let target_main = request
+        .key
+        .target_first
+        .saturating_add(bar_to_frames(request.key.target_intro, request.bar_frames));
     if target_main >= request.key.target_frames {
         return simple("main outside material");
     }
     let anchors = manual_anchor_supported(&request.active, request.key.active_first, beat)
         && manual_anchor_supported(&request.target, request.key.target_first, beat);
-    if !anchors { return simple("structural marker uncertain"); }
+    if !anchors {
+        return simple("structural marker uncertain");
+    }
 
-    let aligned_configuration = request.fade_bars.is_multiple_of(4) && request.key.target_intro.is_multiple_of(4);
+    let aligned_configuration =
+        request.fade_bars.is_multiple_of(4) && request.key.target_intro.is_multiple_of(4);
     let next_marker_boundary = |grid_bars: f64| {
         let relative = request.playhead.saturating_sub(request.key.active_first) as f64;
         let mut bars = (relative / request.bar_frames / grid_bars).floor() * grid_bars;
-        let mut start = request.key.active_first
+        let mut start = request
+            .key
+            .active_first
             .saturating_add((bars * request.bar_frames).round() as u64);
         if start < request.playhead {
             bars += grid_bars;
-            start = request.key.active_first
+            start = request
+                .key
+                .active_first
                 .saturating_add((bars * request.bar_frames).round() as u64);
         }
         start
@@ -1030,9 +1201,7 @@ fn build_manual_plan(request: ManualRequest) -> ManualPlan {
             / request.bar_frames)
             .floor()
             .min(u32::MAX as f64) as u32;
-        let mut schedule = plan_transition(
-            request.fade_bars, request.key.target_intro, remaining,
-        );
+        let mut schedule = plan_transition(request.fade_bars, request.key.target_intro, remaining);
         let mut shortened_for_drift = false;
         let mut shortened_for_target = false;
         let beat_only = searching_later;
@@ -1040,9 +1209,10 @@ fn build_manual_plan(request: ManualRequest) -> ManualPlan {
             if schedule.fadeout_end == 0 || schedule.f_eff > schedule.fadeout_end {
                 return simple("insufficient fade material");
             }
-            let nominal = request.key.target_first.saturating_add(bar_to_frames(
-                schedule.skip, request.bar_frames,
-            ));
+            let nominal = request
+                .key
+                .target_first
+                .saturating_add(bar_to_frames(schedule.skip, request.bar_frames));
             let overlap = bar_to_frames(schedule.fadeout_end, request.bar_frames);
             if start.saturating_add(overlap) > request.key.active_frames
                 || target_main >= request.key.target_frames
@@ -1050,11 +1220,14 @@ fn build_manual_plan(request: ManualRequest) -> ManualPlan {
                 return simple("insufficient remaining material");
             }
 
-            let active_continuous = !beat_only && local_grid_continuous(
-                &request.active, request.key.active_first,
-                start.saturating_add(overlap), request.sample_rate,
-                request.target_bpm,
-            );
+            let active_continuous = !beat_only
+                && local_grid_continuous(
+                    &request.active,
+                    request.key.active_first,
+                    start.saturating_add(overlap),
+                    request.sample_rate,
+                    request.target_bpm,
+                );
             if !active_continuous && !beat_only {
                 if let Some(next) = next_candidate(start, searching_later) {
                     searching_later = true;
@@ -1064,10 +1237,15 @@ fn build_manual_plan(request: ManualRequest) -> ManualPlan {
                 return simple("structural continuity unknown");
             }
             let (entry, score, nudge) = align_next_entry_scored(
-                &request.active, start, &request.target, nominal,
-                request.sample_rate, beat,
+                &request.active,
+                start,
+                &request.target,
+                nominal,
+                request.sample_rate,
+                beat,
             );
-            if !score.is_finite() || score <= 0.0
+            if !score.is_finite()
+                || score <= 0.0
                 || entry.abs_diff(nominal) as f64 >= beat / 2.0
                 || nudge as f64 >= beat / 2.0
             {
@@ -1089,8 +1267,11 @@ fn build_manual_plan(request: ManualRequest) -> ManualPlan {
                 return simple("corrected entry exceeds material");
             }
             let Some((a_lo, a_hi)) = local_sync_span(
-                &request.active, prev_start, prev_end,
-                request.sample_rate, request.target_bpm,
+                &request.active,
+                prev_start,
+                prev_end,
+                request.sample_rate,
+                request.target_bpm,
             ) else {
                 if let Some(next) = next_candidate(start, searching_later) {
                     searching_later = true;
@@ -1100,12 +1281,17 @@ fn build_manual_plan(request: ManualRequest) -> ManualPlan {
                 return simple_at("previous overlap unsafe", nominal);
             };
             let Some((b_lo, b_hi)) = local_sync_span(
-                &request.target, entry, target_end,
-                request.sample_rate, request.target_bpm,
+                &request.target,
+                entry,
+                target_end,
+                request.sample_rate,
+                request.target_bpm,
             ) else {
                 if !shortened_for_target && schedule.f_eff > 1 {
                     schedule = plan_transition(
-                        (schedule.f_eff / 2).max(1), request.key.target_intro, remaining,
+                        (schedule.f_eff / 2).max(1),
+                        request.key.target_intro,
+                        remaining,
                     );
                     shortened_for_target = true;
                     continue;
@@ -1124,9 +1310,7 @@ fn build_manual_plan(request: ManualRequest) -> ManualPlan {
                     let max_frames = 0.125 * 60.0 / delta * request.sample_rate as f64;
                     let fade_bars = (max_frames / request.bar_frames / 2.0).floor() as u32;
                     if fade_bars > 0 && fade_bars < schedule.f_eff {
-                        schedule = plan_transition(
-                            fade_bars, request.key.target_intro, remaining,
-                        );
+                        schedule = plan_transition(fade_bars, request.key.target_intro, remaining);
                         shortened_for_drift = true;
                         continue;
                     }
@@ -1140,13 +1324,18 @@ fn build_manual_plan(request: ManualRequest) -> ManualPlan {
             }
 
             let target_structure_known = local_grid_continuous(
-                &request.target, request.key.target_first,
-                nominal.saturating_add(overlap), request.sample_rate,
+                &request.target,
+                request.key.target_first,
+                nominal.saturating_add(overlap),
+                request.sample_rate,
                 request.target_bpm,
             );
-            let four_bar = aligned_configuration && schedule.skip.is_multiple_of(4)
-                && schedule.f_eff.is_multiple_of(4) && schedule.fadeout_start.is_multiple_of(4)
-                && schedule.fadeout_end.is_multiple_of(4) && schedule.m.is_multiple_of(4);
+            let four_bar = aligned_configuration
+                && schedule.skip.is_multiple_of(4)
+                && schedule.f_eff.is_multiple_of(4)
+                && schedule.fadeout_start.is_multiple_of(4)
+                && schedule.fadeout_end.is_multiple_of(4)
+                && schedule.m.is_multiple_of(4);
             let reason = if beat_only && !target_structure_known {
                 "beat sync: both structural identities unknown"
             } else if beat_only {
@@ -1165,11 +1354,16 @@ fn build_manual_plan(request: ManualRequest) -> ManualPlan {
                 "bar sync: explicit fade or intro"
             };
             return ManualPlan {
-                generation: request.generation, key: request.key, start, entry,
+                generation: request.generation,
+                key: request.key,
+                start,
+                entry,
                 prev_nudge: nudge,
                 fade_in_end: bar_to_frames(schedule.f_eff, request.bar_frames),
                 fade_out_start: bar_to_frames(schedule.fadeout_start, request.bar_frames),
-                fade_out_end: overlap, simple: false, reason,
+                fade_out_end: overlap,
+                simple: false,
+                reason,
                 target_horizon: target_main.saturating_sub(entry).saturating_add(1),
             };
         }
@@ -1178,10 +1372,16 @@ fn build_manual_plan(request: ManualRequest) -> ManualPlan {
 
 fn manual_anchor_supported(samples: &(impl Interleaved + ?Sized), anchor: u64, beat: f64) -> bool {
     let frames = (samples.sample_count() / 2) as u64;
-    if anchor >= frames || !beat.is_finite() || beat <= 0.0 { return false; }
-    if (anchor as f64) < beat / 2.0 { return true; }
+    if anchor >= frames || !beat.is_finite() || beat <= 0.0 {
+        return false;
+    }
+    if (anchor as f64) < beat / 2.0 {
+        return true;
+    }
     let before = anchor.saturating_sub((beat * 4.0).round() as u64);
-    let after = anchor.saturating_add((beat * 4.0).round() as u64).min(frames);
+    let after = anchor
+        .saturating_add((beat * 4.0).round() as u64)
+        .min(frames);
     let energy = |a: u64, b: u64| {
         let slice = samples.window(a as usize * 2..b as usize * 2);
         slice.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / slice.len().max(1) as f64
@@ -1250,8 +1450,12 @@ pub struct FutureUpdate {
     current_index: Option<usize>,
 }
 impl FutureUpdate {
-    pub fn current_index(&self) -> Option<usize> { self.current_index }
-    pub fn generation(&self) -> u64 { self.generation }
+    pub fn current_index(&self) -> Option<usize> {
+        self.current_index
+    }
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
 }
 
 /// Construct outside the render lock. The parked thread does not call the
@@ -1272,8 +1476,10 @@ impl PreparedSourceReplacement {
         let (permit_tx, permit_rx) = mpsc::sync_channel(3 + HEAD_ONLY_PREFETCH);
         let shutdown = Arc::new(AtomicBool::new(false));
         let flag = shutdown.clone();
-        let join = thread::Builder::new().name("funkot-replacement".into())
-            .stack_size(8 * 1024 * 1024).spawn(move || {
+        let join = thread::Builder::new()
+            .name("funkot-replacement".into())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(move || {
                 if let Ok((options, forward)) = start.recv() {
                     if forward {
                         stream_remaining(&options, source, &tx, &permit_rx, &flag);
@@ -1282,8 +1488,15 @@ impl PreparedSourceReplacement {
                         loader_main_mode(options, source, tx, permit_rx, flag, false);
                     }
                 }
-            }).map_err(|e| Error::Engine(format!("spawn replacement loader: {e}")))?;
-        Ok(Self { activate, shutdown, rx, permit_tx, join })
+            })
+            .map_err(|e| Error::Engine(format!("spawn replacement loader: {e}")))?;
+        Ok(Self {
+            activate,
+            shutdown,
+            rx,
+            permit_tx,
+            join,
+        })
     }
 }
 
@@ -1332,7 +1545,12 @@ pub struct Engine {
     first_live_evidence: Option<FirstLiveReplayEvidence>,
     first_live_recipe: Option<Arc<FirstLiveReplayRecipe>>,
     pending_first_live_provenance: Option<FirstLiveProvenance>,
-    scheduled_first_live_upgrade: Option<(u64, FirstLiveReplayUpgradeAdoption, PreparedTrack, FirstLiveProvenance)>,
+    scheduled_first_live_upgrade: Option<(
+        u64,
+        FirstLiveReplayUpgradeAdoption,
+        PreparedTrack,
+        FirstLiveProvenance,
+    )>,
     replay_initial_track: Option<PreparedTrack>,
     replay_ready_at: Option<u64>,
     replay_upgrade_pending: bool,
@@ -1380,7 +1598,11 @@ impl Engine {
         Self::with_source_history(options, source, false)
     }
 
-    fn with_source_history(options: EngineOptions, source: Box<dyn TrackSource>, retain_history: bool) -> Result<Self> {
+    fn with_source_history(
+        options: EngineOptions,
+        source: Box<dyn TrackSource>,
+        retain_history: bool,
+    ) -> Result<Self> {
         if options.output_sample_rate == 0 {
             return Err(Error::Engine("output_sample_rate must be > 0".into()));
         }
@@ -1390,7 +1612,9 @@ impl Engine {
 
         let bar_frames = options.bar_frames();
         if !(bar_frames.is_finite() && bar_frames >= 1.0) {
-            return Err(Error::Engine("a bar must span at least one finite output frame".into()));
+            return Err(Error::Engine(
+                "a bar must span at least one finite output frame".into(),
+            ));
         }
         let shutdown = Arc::new(AtomicBool::new(false));
         let (msg_tx, msg_rx) = mpsc::sync_channel::<LoaderMsg>(1);
@@ -1408,8 +1632,7 @@ impl Engine {
             .name("funkot-loader".into())
             .stack_size(8 * 1024 * 1024)
             .spawn(move || {
-                if stream_forward(&opts, retain_history)
-                {
+                if stream_forward(&opts, retain_history) {
                     forward_loader(opts, source, msg_tx, permit_rx, shutdown_flag);
                 } else {
                     loader_main(opts, source, msg_tx, permit_rx, shutdown_flag);
@@ -1419,11 +1642,16 @@ impl Engine {
 
         let (manual_tx, manual_work_rx) = mpsc::sync_channel(1);
         let (manual_result_tx, manual_rx) = mpsc::sync_channel(1);
-        thread::Builder::new().name("funkot-local-sync".into()).spawn(move || {
-            while let Ok(request) = manual_work_rx.recv() {
-                if manual_result_tx.send(build_manual_plan(request)).is_err() { break; }
-            }
-        }).map_err(|e| Error::Engine(format!("spawn local sync worker: {e}")))?;
+        thread::Builder::new()
+            .name("funkot-local-sync".into())
+            .spawn(move || {
+                while let Ok(request) = manual_work_rx.recv() {
+                    if manual_result_tx.send(build_manual_plan(request)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|e| Error::Engine(format!("spawn local sync worker: {e}")))?;
         Ok(Self {
             options,
             future_fence: None,
@@ -1474,7 +1702,13 @@ impl Engine {
             navigation_trace_tx: None,
             navigation_trace_dropped: AtomicUsize::new(0),
             active_navigation_trace: None,
-            manual_tx, manual_rx, manual_pending: None, manual_in_flight: false, manual_deadline: None, manual_action: None, last_manual_plan: None,
+            manual_tx,
+            manual_rx,
+            manual_pending: None,
+            manual_in_flight: false,
+            manual_deadline: None,
+            manual_action: None,
+            last_manual_plan: None,
         })
     }
 
@@ -1508,7 +1742,9 @@ impl Engine {
 
         let bar_frames = options.bar_frames();
         if !(bar_frames.is_finite() && bar_frames >= 1.0) {
-            return Err(Error::Engine("a bar must span at least one finite output frame".into()));
+            return Err(Error::Engine(
+                "a bar must span at least one finite output frame".into(),
+            ));
         }
         let shutdown = Arc::new(AtomicBool::new(false));
         let (msg_tx, msg_rx) = mpsc::sync_channel::<LoaderMsg>(1);
@@ -1538,11 +1774,16 @@ impl Engine {
 
         let (manual_tx, manual_work_rx) = mpsc::sync_channel(1);
         let (manual_result_tx, manual_rx) = mpsc::sync_channel(1);
-        thread::Builder::new().name("funkot-local-sync".into()).spawn(move || {
-            while let Ok(request) = manual_work_rx.recv() {
-                if manual_result_tx.send(build_manual_plan(request)).is_err() { break; }
-            }
-        }).map_err(|e| Error::Engine(format!("spawn local sync worker: {e}")))?;
+        thread::Builder::new()
+            .name("funkot-local-sync".into())
+            .spawn(move || {
+                while let Ok(request) = manual_work_rx.recv() {
+                    if manual_result_tx.send(build_manual_plan(request)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|e| Error::Engine(format!("spawn local sync worker: {e}")))?;
         let mut engine = Self {
             options,
             future_fence: None,
@@ -1593,7 +1834,13 @@ impl Engine {
             navigation_trace_tx: None,
             navigation_trace_dropped: AtomicUsize::new(0),
             active_navigation_trace: None,
-            manual_tx, manual_rx, manual_pending: None, manual_in_flight: false, manual_deadline: None, manual_action: None, last_manual_plan: None,
+            manual_tx,
+            manual_rx,
+            manual_pending: None,
+            manual_in_flight: false,
+            manual_deadline: None,
+            manual_action: None,
+            last_manual_plan: None,
         };
         if let Some(track) = first {
             engine.start_first(track);
@@ -1613,16 +1860,34 @@ impl Engine {
         later: Vec<PreparedTrack>,
         schedule: FirstLiveReplaySchedule,
     ) -> Result<Self> {
-        match (&first.full, schedule.upgrade_at_render_frame, schedule.upgrade_adoption) {
-            (None, Some(_), _) | (None, None, Some(_)) => return Err(Error::Engine("single first-live preparation cannot schedule an upgrade".into())),
-            (Some(_), Some(frame), Some(FirstLiveReplayUpgradeAdoption::Active)) if frame < schedule.ready_at_render_frame => {
-                return Err(Error::Engine("active first-live upgrade precedes source readiness".into()));
+        match (
+            &first.full,
+            schedule.upgrade_at_render_frame,
+            schedule.upgrade_adoption,
+        ) {
+            (None, Some(_), _) | (None, None, Some(_)) => {
+                return Err(Error::Engine(
+                    "single first-live preparation cannot schedule an upgrade".into(),
+                ))
             }
-            (Some(_), Some(frame), Some(FirstLiveReplayUpgradeAdoption::Queued)) if frame != schedule.ready_at_render_frame => {
-                return Err(Error::Engine("queued first-live upgrade must coincide with source readiness".into()));
+            (Some(_), Some(frame), Some(FirstLiveReplayUpgradeAdoption::Active))
+                if frame < schedule.ready_at_render_frame =>
+            {
+                return Err(Error::Engine(
+                    "active first-live upgrade precedes source readiness".into(),
+                ));
+            }
+            (Some(_), Some(frame), Some(FirstLiveReplayUpgradeAdoption::Queued))
+                if frame != schedule.ready_at_render_frame =>
+            {
+                return Err(Error::Engine(
+                    "queued first-live upgrade must coincide with source readiness".into(),
+                ));
             }
             (Some(_), Some(_), None) | (Some(_), None, Some(_)) => {
-                return Err(Error::Engine("first-live upgrade frame and adoption mode must both be present".into()));
+                return Err(Error::Engine(
+                    "first-live upgrade frame and adoption mode must both be present".into(),
+                ));
             }
             _ => {}
         }
@@ -1639,10 +1904,18 @@ impl Engine {
         engine.replay_ready_at = Some(schedule.ready_at_render_frame);
         if let Some(full) = first.full {
             engine.replay_upgrade_pending = true;
-            if let (Some(frame), Some(adoption)) = (schedule.upgrade_at_render_frame, schedule.upgrade_adoption) {
-                engine.scheduled_first_live_upgrade = Some((frame, adoption, full, FirstLiveProvenance {
-                    evidence: first.evidence, recipe: first.recipe,
-                }));
+            if let (Some(frame), Some(adoption)) =
+                (schedule.upgrade_at_render_frame, schedule.upgrade_adoption)
+            {
+                engine.scheduled_first_live_upgrade = Some((
+                    frame,
+                    adoption,
+                    full,
+                    FirstLiveProvenance {
+                        evidence: first.evidence,
+                        recipe: first.recipe,
+                    },
+                ));
             }
         } else {
             engine.first_live_evidence = Some(first.evidence);
@@ -1657,36 +1930,73 @@ impl Engine {
     }
 
     /// Authoritative end state, independent of queued Finished events.
-    pub fn is_finished(&self) -> bool { self.finished }
+    pub fn is_finished(&self) -> bool {
+        self.finished
+    }
 
     /// Startup ends on full first-track adoption or a fully prepared successor after a skip.
-    pub fn is_first_live_full_ready(&self) -> bool { self.first_live_full_adopted }
+    pub fn is_first_live_full_ready(&self) -> bool {
+        self.first_live_full_adopted
+    }
 
     /// Generation of the currently installed source (incremented at commit).
-    pub fn source_generation(&self) -> u64 { self.source_generation }
+    pub fn source_generation(&self) -> u64 {
+        self.source_generation
+    }
 
     /// Freeze future adoption during host persistence. Refusal changes nothing.
     /// The current audio advances; if it ends before resolution it stays silent
     /// at its end rather than consuming the old future.
     pub fn begin_future_update(&mut self) -> std::result::Result<FutureUpdate, FutureUpdateBusy> {
-        if self.future_fence.is_none() { self.defer_nav_commands(); }
-        let busy = if self.future_fence.is_some() { Some(FutureUpdateBusy::UpdateInProgress) }
-            else if self.stopped { Some(FutureUpdateBusy::Stopped) }
-            else if self.transition.is_some() { Some(FutureUpdateBusy::Transition) }
-            else if self.pending_nav.is_some() || self.manual_action.is_some() || !self.deferred_nav.is_empty() { Some(FutureUpdateBusy::Navigation) }
-            else if self.active.as_ref().is_some_and(|d| d.track.preview && !d.track.head_only) { Some(FutureUpdateBusy::PreviewUpgrade) }
-            else if self.active.as_ref().is_some_and(|d| !d.track.head_only && d.playhead >= d.track.outro_start_out)
-                && !(self.loader_exhausted && self.ready_ahead() == 0) { Some(FutureUpdateBusy::NoRunway) }
-            else { None };
-        if let Some(reason) = busy { return Err(reason); }
+        if self.future_fence.is_none() {
+            self.defer_nav_commands();
+        }
+        let busy = if self.future_fence.is_some() {
+            Some(FutureUpdateBusy::UpdateInProgress)
+        } else if self.stopped {
+            Some(FutureUpdateBusy::Stopped)
+        } else if self.transition.is_some() {
+            Some(FutureUpdateBusy::Transition)
+        } else if self.pending_nav.is_some()
+            || self.manual_action.is_some()
+            || !self.deferred_nav.is_empty()
+        {
+            Some(FutureUpdateBusy::Navigation)
+        } else if self
+            .active
+            .as_ref()
+            .is_some_and(|d| d.track.preview && !d.track.head_only)
+        {
+            Some(FutureUpdateBusy::PreviewUpgrade)
+        } else if self
+            .active
+            .as_ref()
+            .is_some_and(|d| !d.track.head_only && d.playhead >= d.track.outro_start_out)
+            && !(self.loader_exhausted && self.ready_ahead() == 0)
+        {
+            Some(FutureUpdateBusy::NoRunway)
+        } else {
+            None
+        };
+        if let Some(reason) = busy {
+            return Err(reason);
+        }
         let identity = Arc::new(());
         self.future_fence = Some(identity.clone());
-        Ok(FutureUpdate { identity, generation: self.source_generation, current_index: self.current_index() })
+        Ok(FutureUpdate {
+            identity,
+            generation: self.source_generation,
+            current_index: self.current_index(),
+        })
     }
 
     fn check_future_token(&self, token: &FutureUpdate) {
-        assert!(self.future_fence.as_ref().is_some_and(|id| Arc::ptr_eq(id, &token.identity)),
-            "future update token belongs to another engine or resolved transaction");
+        assert!(
+            self.future_fence
+                .as_ref()
+                .is_some_and(|id| Arc::ptr_eq(id, &token.identity)),
+            "future update token belongs to another engine or resolved transaction"
+        );
     }
 
     pub fn abort_future_update(&mut self, token: FutureUpdate) {
@@ -1707,11 +2017,21 @@ impl Engine {
     /// Infallible for this engine's live token. No filesystem work, thread
     /// creation, or decoder join occurs here. Old worker results and permits
     /// belong to disconnected channels and can never affect this generation.
-    pub fn commit_future_update(&mut self, token: FutureUpdate, replacement: PreparedSourceReplacement) -> RetiredFuture {
+    pub fn commit_future_update(
+        &mut self,
+        token: FutureUpdate,
+        replacement: PreparedSourceReplacement,
+    ) -> RetiredFuture {
         self.check_future_token(&token);
         self.deferred_nav.clear();
         while self.nav_rx.try_recv().is_ok() {}
-        let PreparedSourceReplacement { activate, shutdown, rx, permit_tx, join } = replacement;
+        let PreparedSourceReplacement {
+            activate,
+            shutdown,
+            rx,
+            permit_tx,
+            join,
+        } = replacement;
         self.shutdown.store(true, Ordering::SeqCst);
         let retired = RetiredFuture {
             _rx: std::mem::replace(&mut self.loader_rx, rx),
@@ -1729,17 +2049,24 @@ impl Engine {
         self.third_permit_armed = self.last_track.is_some();
         self.replacement_current_slot_reserved = self.active.is_none();
         let occupied = 1 + usize::from(self.last_track.is_some());
-        for _ in 0..(2 + self.prefetch_depth() + usize::from(self.third_permit_armed)).saturating_sub(occupied) {
+        for _ in 0..(2 + self.prefetch_depth() + usize::from(self.third_permit_armed))
+            .saturating_sub(occupied)
+        {
             self.release_permit();
         }
-        let _ = activate.try_send((self.options.clone(), stream_forward(&self.options, self.retain_history)));
+        let _ = activate.try_send((
+            self.options.clone(),
+            stream_forward(&self.options, self.retain_history),
+        ));
         retired
     }
 
     /// Restart a naturally finished finite source after a committed update.
     /// Source replacement itself never restarts finished playback. stop() is terminal.
     pub fn resume(&mut self) -> bool {
-        if self.stopped || self.future_fence.is_some() { return false; }
+        if self.stopped || self.future_fence.is_some() {
+            return false;
+        }
         if self.finished {
             self.resume_fade = Some((0, declick_frames(self.options.output_sample_rate)));
         }
@@ -1821,7 +2148,9 @@ impl Engine {
                 let frames = (ready_at - self.render_frame).min(want_frames as u64) as usize;
                 out[..frames * 2].fill(0.0);
                 self.render_frame = self.render_frame.saturating_add(frames as u64);
-                if frames == want_frames { return frames; }
+                if frames == want_frames {
+                    return frames;
+                }
                 return frames + self.render(&mut out[frames * 2..]);
             }
             self.replay_ready_at = None;
@@ -1849,7 +2178,9 @@ impl Engine {
                 self.mark_finished();
                 return 0;
             } else {
-                if let Some((frame, _)) = self.resume_fade.as_mut() { *frame = 0; }
+                if let Some((frame, _)) = self.resume_fade.as_mut() {
+                    *frame = 0;
+                }
                 for s in out.iter_mut() {
                     *s = 0.0;
                 }
@@ -1881,8 +2212,11 @@ impl Engine {
                 if self.loader_exhausted && self.ready_ahead() == 0 {
                     self.mark_finished();
                 }
-                if let Some((frame, _)) = self.resume_fade.as_mut() { *frame = 0; }
-                let waiting = first_live::waiting_output_frames(want_frames - frames_done, self.finished);
+                if let Some((frame, _)) = self.resume_fade.as_mut() {
+                    *frame = 0;
+                }
+                let waiting =
+                    first_live::waiting_output_frames(want_frames - frames_done, self.finished);
                 for s in out[frames_done * 2..].iter_mut() {
                     *s = 0.0;
                 }
@@ -1892,7 +2226,8 @@ impl Engine {
             }
 
             if (!self.block_on_preview_upgrade || self.replay_upgrade_pending)
-                && self.preview_exhausted_awaiting_upgrade() {
+                && self.preview_exhausted_awaiting_upgrade()
+            {
                 self.render_diagnostics.preview_wait_frames = self
                     .render_diagnostics
                     .preview_wait_frames
@@ -1936,7 +2271,9 @@ impl Engine {
 
     /// Most recently adopted local plan, without retaining audio ownership.
     pub fn last_manual_plan_diagnostic(&self) -> Option<ManualPlanDiagnostic> {
-        self.last_manual_plan.as_ref().map(|p| self.manual_plan_diagnostic(p))
+        self.last_manual_plan
+            .as_ref()
+            .map(|p| self.manual_plan_diagnostic(p))
     }
 
     /// Path of the track prepared to follow the active one, if any.
@@ -1982,7 +2319,9 @@ impl Engine {
     /// transition. Either way there is nothing for the host to hand back to
     /// its queue.
     pub fn revoke_next(&mut self) -> Option<PathBuf> {
-        if self.future_fence.is_some() { return None; }
+        if self.future_fence.is_some() {
+            return None;
+        }
         let track = self.take_next()?;
         let path = track.path.clone();
         self.cancel_pending_nav();
@@ -2009,9 +2348,18 @@ impl Engine {
         self.resume_fade = None;
         self.shutdown.store(true, Ordering::SeqCst);
         while let Ok(msg) = self.loader_rx.try_recv() {
-            if let LoaderMsg::Failed { index, path, message, .. } = msg {
-                self.pending_events
-                    .push(EngineEvent::TrackFailed { index, path, message });
+            if let LoaderMsg::Failed {
+                index,
+                path,
+                message,
+                ..
+            } = msg
+            {
+                self.pending_events.push(EngineEvent::TrackFailed {
+                    index,
+                    path,
+                    message,
+                });
             }
         }
         drop(self.permit_tx.take());
@@ -2171,7 +2519,9 @@ impl Engine {
     }
 
     fn drain_nav_commands(&mut self) {
-        if self.future_fence.is_some() { return; }
+        if self.future_fence.is_some() {
+            return;
+        }
         self.defer_nav_commands();
         if self.prefetch_depth() == 0 {
             let last = self.deferred_nav.pop_back();
@@ -2222,12 +2572,24 @@ impl Engine {
         }
 
         let target_index = match action {
-            NavAction::RestartCurrent => self.active.as_ref().expect("checked active").track.playlist_index,
+            NavAction::RestartCurrent => {
+                self.active
+                    .as_ref()
+                    .expect("checked active")
+                    .track
+                    .playlist_index
+            }
             NavAction::TransitionToPrev | NavAction::JumpToPrevIntro => {
-                self.last_track.as_ref().expect("checked previous").playlist_index
+                self.last_track
+                    .as_ref()
+                    .expect("checked previous")
+                    .playlist_index
             }
             NavAction::TransitionToNext | NavAction::JumpToNextIntro => {
-                self.next_track.as_ref().expect("checked next").playlist_index
+                self.next_track
+                    .as_ref()
+                    .expect("checked next")
+                    .playlist_index
             }
         };
 
@@ -2244,13 +2606,28 @@ impl Engine {
         self.cancel_pending_nav();
         self.nav_gen = self.nav_gen.wrapping_add(1);
         self.accept_navigation_trace(action, target_index);
-        let Some(active) = self.active.as_ref() else { return };
+        let Some(active) = self.active.as_ref() else {
+            return;
+        };
         let simple_fade = bar_to_frames(self.options.fade_bars.max(1), self.bar_frames);
         let material_end = active.track.frames.saturating_sub(simple_fade);
-        let natural_end = if active.track.outro_start_out > active.playhead { active.track.outro_start_out } else { material_end };
-        self.manual_deadline = Some(active.playhead.saturating_add(bar_to_frames(24, self.bar_frames)).min(natural_end).min(material_end));
+        let natural_end = if active.track.outro_start_out > active.playhead {
+            active.track.outro_start_out
+        } else {
+            material_end
+        };
+        self.manual_deadline = Some(
+            active
+                .playhead
+                .saturating_add(bar_to_frames(24, self.bar_frames))
+                .min(natural_end)
+                .min(material_end),
+        );
         self.manual_action = Some(action);
-        self.manual_pending = Some(ManualDemand { generation: self.nav_gen, action });
+        self.manual_pending = Some(ManualDemand {
+            generation: self.nav_gen,
+            action,
+        });
         self.kick_manual_plan_if_idle();
     }
 
@@ -2273,10 +2650,23 @@ impl Engine {
         self.nav_gen = self.nav_gen.wrapping_add(1);
     }
 
-    fn accept_navigation_trace(&mut self, action: NavAction, target_index: usize) -> ActiveNavigationTrace {
-        let (active_playhead, current_index, active_preview, active_head_only,
-            target_preview, target_head_only) = {
-            let active = self.active.as_ref().expect("accepted navigation has active deck");
+    fn accept_navigation_trace(
+        &mut self,
+        action: NavAction,
+        target_index: usize,
+    ) -> ActiveNavigationTrace {
+        let (
+            active_playhead,
+            current_index,
+            active_preview,
+            active_head_only,
+            target_preview,
+            target_head_only,
+        ) = {
+            let active = self
+                .active
+                .as_ref()
+                .expect("accepted navigation has active deck");
             let target = match action {
                 NavAction::RestartCurrent => &active.track,
                 NavAction::TransitionToPrev | NavAction::JumpToPrevIntro => {
@@ -2286,8 +2676,14 @@ impl Engine {
                     self.next_track.as_ref().expect("accepted next target")
                 }
             };
-            (active.playhead, active.track.playlist_index, active.track.preview,
-                active.track.head_only, target.preview, target.head_only)
+            (
+                active.playhead,
+                active.track.playlist_index,
+                active.track.preview,
+                active.track.head_only,
+                target.preview,
+                target.head_only,
+            )
         };
         let trace = ActiveNavigationTrace {
             generation: self.nav_gen,
@@ -2313,8 +2709,13 @@ impl Engine {
     }
 
     fn emit_navigation_trace(&self, trace: NavigationTrace) {
-        if self.navigation_trace_tx.as_ref().is_some_and(|tx| tx.try_send(trace).is_err()) {
-            self.navigation_trace_dropped.fetch_add(1, Ordering::Relaxed);
+        if self
+            .navigation_trace_tx
+            .as_ref()
+            .is_some_and(|tx| tx.try_send(trace).is_err())
+        {
+            self.navigation_trace_dropped
+                .fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -2324,7 +2725,9 @@ impl Engine {
             start: plan.start,
             entry: plan.entry,
             prev_nudge: plan.prev_nudge,
-            next_main: plan.key.target_first
+            next_main: plan
+                .key
+                .target_first
                 .saturating_add(bar_to_frames(plan.key.target_intro, self.bar_frames))
                 .saturating_sub(plan.entry),
             fade_in_end: plan.fade_in_end,
@@ -2430,11 +2833,19 @@ impl Engine {
     }
 
     fn manual_plan_matches(&self, plan: &ManualPlan) -> bool {
-        let Some(active) = self.active.as_ref() else { return false };
+        let Some(active) = self.active.as_ref() else {
+            return false;
+        };
         let target = match plan.key.action {
             NavAction::RestartCurrent => &active.track,
-            NavAction::TransitionToPrev => match self.last_track.as_ref() { Some(t) => t, None => return false },
-            NavAction::TransitionToNext => match self.next_track.as_ref() { Some(t) => t, None => return false },
+            NavAction::TransitionToPrev => match self.last_track.as_ref() {
+                Some(t) => t,
+                None => return false,
+            },
+            NavAction::TransitionToNext => match self.next_track.as_ref() {
+                Some(t) => t,
+                None => return false,
+            },
             _ => return false,
         };
         let key = &plan.key;
@@ -2481,7 +2892,10 @@ impl Engine {
         let request = ManualRequest {
             generation: demand.generation,
             key: manual_key(demand.action, &active.track, target),
-            playhead: active.playhead.saturating_add(bar_to_frames(1, self.bar_frames)).min(active.track.frames),
+            playhead: active
+                .playhead
+                .saturating_add(bar_to_frames(1, self.bar_frames))
+                .min(active.track.frames),
             deadline: self.manual_deadline.unwrap_or(u64::MAX),
             active: Arc::clone(&active.track.samples),
             target: Arc::clone(&target.samples),
@@ -2511,7 +2925,9 @@ impl Engine {
     }
 
     fn commit_manual_plan(&mut self, plan: ManualPlan) {
-        if !self.manual_plan_matches(&plan) { return; }
+        if !self.manual_plan_matches(&plan) {
+            return;
+        }
         let admission = {
             let active = self.active.as_ref().expect("matched active");
             let target = match plan.key.action {
@@ -2538,9 +2954,18 @@ impl Engine {
         };
         let action = plan.key.action;
         let target = match action {
-            NavAction::RestartCurrent => match self.active.as_ref() { Some(d) => d.track.clone(), None => return },
-            NavAction::TransitionToPrev => match self.last_track.take() { Some(t) => t, None => return },
-            NavAction::TransitionToNext => match self.take_next() { Some(t) => t, None => return },
+            NavAction::RestartCurrent => match self.active.as_ref() {
+                Some(d) => d.track.clone(),
+                None => return,
+            },
+            NavAction::TransitionToPrev => match self.last_track.take() {
+                Some(t) => t,
+                None => return,
+            },
+            NavAction::TransitionToNext => match self.take_next() {
+                Some(t) => t,
+                None => return,
+            },
             _ => return,
         };
         let mut plan = plan;
@@ -2558,7 +2983,12 @@ impl Engine {
             },
             plan: self.manual_plan_diagnostic(&plan),
         };
-        self.begin_transition_to(target, plan, matches!(action, NavAction::RestartCurrent), Some(trace));
+        self.begin_transition_to(
+            target,
+            plan,
+            matches!(action, NavAction::RestartCurrent),
+            Some(trace),
+        );
     }
 
     fn manual_simple_plan(&self, action: NavAction, reason: &'static str) -> Option<ManualPlan> {
@@ -2569,14 +2999,28 @@ impl Engine {
             NavAction::TransitionToNext => self.next_track.as_ref()?,
             _ => return None,
         };
-        let entry = target.first_downbeat_out.min(target.frames.saturating_sub(1));
-        let available = active.track.frames.saturating_sub(active.playhead)
+        let entry = target
+            .first_downbeat_out
+            .min(target.frames.saturating_sub(1));
+        let available = active
+            .track
+            .frames
+            .saturating_sub(active.playhead)
             .min(target.frames.saturating_sub(entry));
         let fade = bar_to_frames(self.options.fade_bars.max(1), self.bar_frames).min(available);
-        Some(ManualPlan { generation: self.nav_gen, key: manual_key(action, &active.track, target),
-            start: active.playhead, entry, prev_nudge: 0,
-            fade_in_end: fade, fade_out_start: 0, fade_out_end: fade, target_horizon: fade,
-            simple: true, reason })
+        Some(ManualPlan {
+            generation: self.nav_gen,
+            key: manual_key(action, &active.track, target),
+            start: active.playhead,
+            entry,
+            prev_nudge: 0,
+            fade_in_end: fade,
+            fade_out_start: 0,
+            fade_out_end: fade,
+            target_horizon: fade,
+            simple: true,
+            reason,
+        })
     }
 
     fn abort_active_transition(&mut self) {
@@ -2588,7 +3032,9 @@ impl Engine {
                 active.track.playlist_index == deck.track.playlist_index
                     && active.track.path == deck.track.path
             });
-            if !shared { self.release_outgoing_slot(); }
+            if !shared {
+                self.release_outgoing_slot();
+            }
             retire_deck(deck);
         }
         self.clear_phase_align();
@@ -2642,8 +3088,13 @@ impl Engine {
         }
     }
 
-    fn begin_transition_to(&mut self, next: PreparedTrack, plan: ManualPlan, restart_same: bool,
-        trace: Option<PendingNavigationTrace>) {
+    fn begin_transition_to(
+        &mut self,
+        next: PreparedTrack,
+        plan: ManualPlan,
+        restart_same: bool,
+        trace: Option<PendingNavigationTrace>,
+    ) {
         self.abort_active_transition();
         self.cancel_pending_nav();
         let Some(active) = self.active.take() else {
@@ -2816,11 +3267,22 @@ impl Engine {
     }
 
     fn drain_loader(&mut self) {
-        if self.future_fence.is_some() { return; }
-        if self.scheduled_first_live_upgrade.as_ref().is_some_and(|(at, adoption, _, _)| {
-            *at == self.render_frame && (*adoption == FirstLiveReplayUpgradeAdoption::Queued || self.replay_initial_track.is_none())
-        }) {
-            let (_, adoption, track, provenance) = self.scheduled_first_live_upgrade.take().expect("scheduled upgrade");
+        if self.future_fence.is_some() {
+            return;
+        }
+        if self
+            .scheduled_first_live_upgrade
+            .as_ref()
+            .is_some_and(|(at, adoption, _, _)| {
+                *at == self.render_frame
+                    && (*adoption == FirstLiveReplayUpgradeAdoption::Queued
+                        || self.replay_initial_track.is_none())
+            })
+        {
+            let (_, adoption, track, provenance) = self
+                .scheduled_first_live_upgrade
+                .take()
+                .expect("scheduled upgrade");
             if adoption == FirstLiveReplayUpgradeAdoption::Queued {
                 self.apply_queued_first_live_upgrade(track, provenance);
             } else {
@@ -2846,20 +3308,33 @@ impl Engine {
                         retire_prepared(track);
                     }
                 }
-                Ok(LoaderMsg::Extend { previous, track, first }) => {
+                Ok(LoaderMsg::Extend {
+                    previous,
+                    track,
+                    first,
+                }) => {
                     self.apply_matching_upgrade(track, None, Some(previous), first);
                 }
                 Ok(LoaderMsg::Upgrade(track, provenance)) => {
                     self.apply_upgrade(track, provenance);
                 }
-                Ok(LoaderMsg::Failed { index, path, message, attempt }) => {
+                Ok(LoaderMsg::Failed {
+                    index,
+                    path,
+                    message,
+                    attempt,
+                }) => {
                     let permit = attempt.permit();
                     if let FailedAttempt::AfterPreview(preview) = attempt {
                         self.failed_preview.retain(|pcm| pcm.strong_count() != 0);
-                        self.failed_preview.extend(preview.into_iter().filter(|pcm| pcm.strong_count() != 0));
+                        self.failed_preview
+                            .extend(preview.into_iter().filter(|pcm| pcm.strong_count() != 0));
                     }
-                    self.pending_events
-                        .push(EngineEvent::TrackFailed { index, path, message });
+                    self.pending_events.push(EngineEvent::TrackFailed {
+                        index,
+                        path,
+                        message,
+                    });
                     if first_live::release_failed_permit(permit) {
                         self.release_permit();
                     }
@@ -2886,11 +3361,19 @@ impl Engine {
         self.apply_matching_upgrade(track, provenance, None, true);
     }
 
-    fn apply_matching_upgrade(&mut self, track: PreparedTrack, provenance: Option<FirstLiveProvenance>,
-        previous: Option<Weak<Pcm>>, first: bool) {
+    fn apply_matching_upgrade(
+        &mut self,
+        track: PreparedTrack,
+        provenance: Option<FirstLiveProvenance>,
+        previous: Option<Weak<Pcm>>,
+        first: bool,
+    ) {
         let matches = |candidate: &PreparedTrack| {
-            previous.as_ref().is_none_or(|pcm| std::ptr::eq(pcm.as_ptr(), Arc::as_ptr(&candidate.samples)))
-                && candidate.path == track.path && candidate.playlist_index == track.playlist_index
+            previous
+                .as_ref()
+                .is_none_or(|pcm| std::ptr::eq(pcm.as_ptr(), Arc::as_ptr(&candidate.samples)))
+                && candidate.path == track.path
+                && candidate.playlist_index == track.playlist_index
         };
         let active_allowed = self.active.as_ref().is_some_and(|deck| {
             first_live::upgrade_allowed(
@@ -2910,10 +3393,8 @@ impl Engine {
             let playhead = old_playhead.min(track.frames);
             let full = !track.preview;
             let old = std::mem::replace(&mut deck.track, track);
-            self.render_diagnostics.preview_upgrades = self
-                .render_diagnostics
-                .preview_upgrades
-                .saturating_add(1);
+            self.render_diagnostics.preview_upgrades =
+                self.render_diagnostics.preview_upgrades.saturating_add(1);
             self.render_diagnostics.last_preview_upgrade = Some(PreviewUpgrade {
                 playlist_index,
                 playhead: old_playhead,
@@ -3010,7 +3491,9 @@ impl Engine {
     }
 
     fn tick_head_only(&mut self) {
-        if self.future_fence.is_some() { return; }
+        if self.future_fence.is_some() {
+            return;
+        }
         let Some(active) = self.active.as_ref() else {
             return;
         };
@@ -3054,7 +3537,10 @@ impl Engine {
     fn await_preview_upgrade(&mut self) {
         loop {
             let awaiting = self.preview_exhausted_awaiting_upgrade();
-            let failed = self.active.as_ref().is_some_and(|deck| self.target_failed(&deck.track.samples));
+            let failed = self
+                .active
+                .as_ref()
+                .is_some_and(|deck| self.target_failed(&deck.track.samples));
             match first_live::preview_wait(
                 awaiting,
                 self.stopped,
@@ -3072,7 +3558,10 @@ impl Engine {
                 PreviewWait::Poll => {
                     self.drain_loader();
                     let awaiting = self.preview_exhausted_awaiting_upgrade();
-                    let failed = self.active.as_ref().is_some_and(|deck| self.target_failed(&deck.track.samples));
+                    let failed = self
+                        .active
+                        .as_ref()
+                        .is_some_and(|deck| self.target_failed(&deck.track.samples));
                     if matches!(
                         first_live::preview_wait(
                             awaiting,
@@ -3124,13 +3613,18 @@ impl Engine {
             filter,
             upgrade_fade: None,
         });
-        self.pending_events
-            .push(EngineEvent::TrackStarted { index, path, entry_frame_out: playhead });
+        self.pending_events.push(EngineEvent::TrackStarted {
+            index,
+            path,
+            entry_frame_out: playhead,
+        });
         self.kick_phase_align_if_needed();
     }
 
     fn maybe_start_or_update_transition(&mut self) {
-        if self.future_fence.is_some() { return; }
+        if self.future_fence.is_some() {
+            return;
+        }
         if self.transition.is_some() || self.pending_nav.is_some() {
             return;
         }
@@ -3159,8 +3653,11 @@ impl Engine {
 
     fn auto_entry_ready(&self) -> bool {
         self.next_track.as_ref().is_some_and(|next| {
-            !next.awaits_upgrade() || next.frames > next.first_downbeat_out.saturating_add(
-                bar_to_frames(next.intro_bars, self.bar_frames))
+            !next.awaits_upgrade()
+                || next.frames
+                    > next
+                        .first_downbeat_out
+                        .saturating_add(bar_to_frames(next.intro_bars, self.bar_frames))
         })
     }
 
@@ -3210,16 +3707,26 @@ impl Engine {
         self.poll_phase_align();
         let phase_align = self.phase_align_ready.take();
         self.clear_phase_align();
-        let Some(active) = self.active.as_ref() else { return };
-        let Some(next) = self.next_track.as_ref() else { return };
-        let o = active.track.outro_bars.saturating_sub(bars_already_into_outro);
+        let Some(active) = self.active.as_ref() else {
+            return;
+        };
+        let Some(next) = self.next_track.as_ref() else {
+            return;
+        };
+        let o = active
+            .track
+            .outro_bars
+            .saturating_sub(bars_already_into_outro);
         let plan = plan_transition(self.options.fade_bars, next.intro_bars, o);
-        let nominal = next.first_downbeat_out.saturating_add(bar_to_frames(plan.skip, self.bar_frames));
+        let nominal = next
+            .first_downbeat_out
+            .saturating_add(bar_to_frames(plan.skip, self.bar_frames));
         let beat_frames = self.bar_frames / f64::from(BEATS_PER_BAR);
         let (entry, prev_nudge) = match phase_align {
             Some((prev_start, entry, nudge)) if prev_start == active.playhead => (entry, nudge),
             _ if self.block_on_preview_upgrade => align_next_entry_with_phase_hypotheses(
-                &active.track.samples, active.playhead,
+                &active.track.samples,
+                active.playhead,
                 &next.samples,
                 nominal,
                 active.track.outro_start_out,
@@ -3229,30 +3736,54 @@ impl Engine {
             ),
             _ => (nominal, 0),
         };
-        let entry = if next.head_only { next.first_downbeat_out } else { entry };
+        let entry = if next.head_only {
+            next.first_downbeat_out
+        } else {
+            entry
+        };
         let fade_in_end = bar_to_frames(plan.f_eff, self.bar_frames);
         let fade_out_start = bar_to_frames(plan.fadeout_start, self.bar_frames);
         let fade_out_end = bar_to_frames(plan.fadeout_end, self.bar_frames);
-        let target_main = next.first_downbeat_out
+        let target_main = next
+            .first_downbeat_out
             .saturating_add(bar_to_frames(next.intro_bars, self.bar_frames));
         let full_at = |entry, prev_start| {
-            if plan.f_eff == 0 || entry >= target_main { return None; }
+            if plan.f_eff == 0 || entry >= target_main {
+                return None;
+            }
             admit_frames(
-                active.track.frames, next.frames, prev_start, entry,
-                fade_in_end, fade_out_start, fade_out_end,
-                target_main.saturating_sub(entry).saturating_add(1), false,
+                active.track.frames,
+                next.frames,
+                prev_start,
+                entry,
+                fade_in_end,
+                fade_out_start,
+                fade_out_end,
+                target_main.saturating_sub(entry).saturating_add(1),
+                false,
             )
         };
         let full = full_at(entry, active.playhead.saturating_add(prev_nudge))
             .or_else(|| full_at(nominal, active.playhead));
         let entry = nominal.min(next.frames.saturating_sub(1));
-        let simple_fade = if plan.fadeout_end == 0 { 0 } else {
+        let simple_fade = if plan.fadeout_end == 0 {
+            0
+        } else {
             bar_to_frames(self.options.fade_bars.max(1), self.bar_frames)
         };
-        let admission = full.or_else(|| admit_frames(
-            active.track.frames, next.frames, active.playhead, entry,
-            simple_fade, 0, simple_fade, 0, true,
-        ));
+        let admission = full.or_else(|| {
+            admit_frames(
+                active.track.frames,
+                next.frames,
+                active.playhead,
+                entry,
+                simple_fade,
+                0,
+                simple_fade,
+                0,
+                true,
+            )
+        });
         let Some(admission) = admission else { return };
 
         let active = self.active.take().expect("admitted active");
@@ -3325,29 +3856,39 @@ impl Engine {
             }
         }
 
-        let (in_trans, frames_into, fade_in_end, handoff_start, fade_out_start, fade_out_end, simple) =
-            if let Some(t) = self.transition.as_ref() {
-                (
-                    true,
-                    t.frames_into,
-                    t.fade_in_end,
-                    t.handoff_start,
-                    t.fade_out_start,
-                    t.fade_out_end,
-                    t.simple,
-                )
-            } else {
-                (false, 0, 0, 0, 0, 0, false)
-            };
+        let (
+            in_trans,
+            frames_into,
+            fade_in_end,
+            handoff_start,
+            fade_out_start,
+            fade_out_end,
+            simple,
+        ) = if let Some(t) = self.transition.as_ref() {
+            (
+                true,
+                t.frames_into,
+                t.fade_in_end,
+                t.handoff_start,
+                t.fade_out_start,
+                t.fade_out_end,
+                t.simple,
+            )
+        } else {
+            (false, 0, 0, 0, 0, 0, false)
+        };
 
         let mut mix_l = 0.0f32;
         let mut mix_r = 0.0f32;
-        let handoff_weight = if in_trans && !simple
-            && frames_into >= handoff_start && frames_into < fade_in_end {
-            Some(fade_in_gain(frames_into - handoff_start, fade_in_end - handoff_start))
-        } else {
-            None
-        };
+        let handoff_weight =
+            if in_trans && !simple && frames_into >= handoff_start && frames_into < fade_in_end {
+                Some(fade_in_gain(
+                    frames_into - handoff_start,
+                    fade_in_end - handoff_start,
+                ))
+            } else {
+                None
+            };
 
         if let Some(deck) = self.prev.as_mut() {
             let gain_env = if frames_into >= fade_out_start {
@@ -3381,7 +3922,9 @@ impl Engine {
                     mix_l += l * g;
                     mix_r += r * g;
                 }
-                if deck.playhead < deck.track.frames { deck.playhead += 1; }
+                if deck.playhead < deck.track.frames {
+                    deck.playhead += 1;
+                }
             }
         }
 
@@ -3411,7 +3954,9 @@ impl Engine {
                     mix_l += l * g;
                     mix_r += r * g;
                 }
-                if deck.playhead < deck.track.frames { deck.playhead += 1; }
+                if deck.playhead < deck.track.frames {
+                    deck.playhead += 1;
+                }
             }
         }
 
@@ -3492,7 +4037,11 @@ fn read_deck_frame(deck: &mut Deck) -> (f32, f32) {
     let i = deck.playhead as usize * 2;
     if deck.upgrade_fade.is_none() {
         let s = &deck.track.samples;
-        return if i + 1 < s.len() { (s.at(i), s.at(i + 1)) } else { (0.0, 0.0) };
+        return if i + 1 < s.len() {
+            (s.at(i), s.at(i + 1))
+        } else {
+            (0.0, 0.0)
+        };
     }
     let (new_l, new_r) = read_track_frame(&deck.track, deck.playhead);
     let (old_l, old_r, old_gain, frame, span) = {
@@ -3515,7 +4064,11 @@ fn read_deck_frame(deck: &mut Deck) -> (f32, f32) {
         old_l * old_scale * old_weight + new_l * new_weight,
         old_r * old_scale * old_weight + new_r * new_weight,
     );
-    if deck.upgrade_fade.as_ref().is_some_and(|fade| fade.frames_into >= fade.frames) {
+    if deck
+        .upgrade_fade
+        .as_ref()
+        .is_some_and(|fade| fade.frames_into >= fade.frames)
+    {
         retire_upgrade_fade(deck.upgrade_fade.take());
     }
     out
@@ -3603,7 +4156,9 @@ impl TrackSource for PlaylistSource {
 }
 
 fn stream_forward(options: &EngineOptions, retain_history: bool) -> bool {
-    !retain_history && !options.capture_first_live_provenance && options.head_only_secs.is_none()
+    !retain_history
+        && !options.capture_first_live_provenance
+        && options.head_only_secs.is_none()
         && matches!(options.pitch_mode, crate::PitchMode::Preserve)
 }
 
@@ -3617,7 +4172,9 @@ fn forward_loader(
     permits: Receiver<()>,
     shutdown: Arc<AtomicBool>,
 ) {
-    if !wait_permit(&permits, &shutdown) { return; }
+    if !wait_permit(&permits, &shutdown) {
+        return;
+    }
     let Some((index, path, decoded)) = source.next_with_audio() else {
         send_msg(&tx, LoaderMsg::Exhausted, &shutdown);
         return;
@@ -3627,9 +4184,13 @@ fn forward_loader(
         let (input, receive) = mpsc::sync_channel(1);
         let path = &path;
         let (opts, out, stop) = (&options, &tx, &shutdown);
-        let worker = thread::Builder::new().name("funkot-first".into()).stack_size(8 * 1024 * 1024)
+        let worker = thread::Builder::new()
+            .name("funkot-first".into())
+            .stack_size(8 * 1024 * 1024)
             .spawn_scoped(scope, move || {
-                let Ok(decoded) = receive.recv() else { return false; };
+                let Ok(decoded) = receive.recv() else {
+                    return false;
+                };
                 let mut gate = Some(gate);
                 let mut last = None;
                 prepare_live(opts, path, index, stop, decoded, |msg| {
@@ -3639,19 +4200,31 @@ fn forward_loader(
                             LoaderMsg::Ready(track, None)
                         }
                         LoaderMsg::Upgrade(track, None) => {
-                            let previous = last.replace(Arc::downgrade(&track.samples)).expect("published preview");
-                            LoaderMsg::Extend { previous, track, first: true }
+                            let previous = last
+                                .replace(Arc::downgrade(&track.samples))
+                                .expect("published preview");
+                            LoaderMsg::Extend {
+                                previous,
+                                track,
+                                first: true,
+                            }
                         }
                         other => other,
                     };
-                    if !send_msg(out, msg, stop) { return false; }
-                    if let Some(signal) = gate.take() { let _ = signal.send(()); }
+                    if !send_msg(out, msg, stop) {
+                        return false;
+                    }
+                    if let Some(signal) = gate.take() {
+                        let _ = signal.send(());
+                    }
                     true
                 })
             });
         if let Err(err) = worker {
             warn!("preparing first track serially: {err}");
-            if !prepare_first_live(opts, path, index, out, stop, decoded) { return; }
+            if !prepare_first_live(opts, path, index, out, stop, decoded) {
+                return;
+            }
         } else if input.send(decoded).is_err() || ready.recv().is_err() {
             return;
         }
@@ -3661,20 +4234,31 @@ fn forward_loader(
 }
 
 fn stream_remaining(
-    options: &EngineOptions, mut source: Box<dyn TrackSource>, tx: &SyncSender<LoaderMsg>,
-    permits: &Receiver<()>, shutdown: &AtomicBool,
+    options: &EngineOptions,
+    mut source: Box<dyn TrackSource>,
+    tx: &SyncSender<LoaderMsg>,
+    permits: &Receiver<()>,
+    shutdown: &AtomicBool,
 ) {
     while wait_permit(permits, shutdown) {
-        let Some((index, path, decoded)) = source.next_with_audio() else { break };
-        if !stream_next(options, &path, index, tx, shutdown, decoded) { return; }
+        let Some((index, path, decoded)) = source.next_with_audio() else {
+            break;
+        };
+        if !stream_next(options, &path, index, tx, shutdown, decoded) {
+            return;
+        }
     }
 }
 
 // Render once on the full track grid. A manual fade only needs the entry,
 // while automatic mixing can skip bars and needs the complete intro.
 fn stream_next(
-    options: &EngineOptions, path: &Path, index: usize, tx: &SyncSender<LoaderMsg>,
-    shutdown: &AtomicBool, decoded: Option<decode::AudioBuffer>,
+    options: &EngineOptions,
+    path: &Path,
+    index: usize,
+    tx: &SyncSender<LoaderMsg>,
+    shutdown: &AtomicBool,
+    decoded: Option<decode::AudioBuffer>,
 ) -> bool {
     let mut sent: Vec<Weak<Pcm>> = Vec::new();
     let result = (|| -> Result<PreparedTrack> {
@@ -3688,51 +4272,105 @@ fn stream_next(
         let hz = options.output_sample_rate;
         // One more bar covers the phase search on either side of the downbeat
         // and keeps the tail fade outside the material used for entry.
-        let bars = options.fade_bars.max(crate::analysis::GROOVE_REFINE_BARS).saturating_add(1);
+        let bars = options
+            .fade_bars
+            .max(crate::analysis::GROOVE_REFINE_BARS)
+            .saturating_add(1);
         let mut runway = bar_to_frames(bars, options.bar_frames()).max(declick_frames(hz));
-        let intro = bar_to_frames(initial.intro_bars.saturating_add(bars), options.bar_frames());
+        let intro = bar_to_frames(
+            initial.intro_bars.saturating_add(bars),
+            options.bar_frames(),
+        );
         let start = std::time::Instant::now();
         let mut progress = |samples: &[f32], total: usize| {
-            if shutdown.load(Ordering::Relaxed) || sent.last().is_some_and(|pcm| pcm.strong_count() == 0) {
+            if shutdown.load(Ordering::Relaxed)
+                || sent.last().is_some_and(|pcm| pcm.strong_count() == 0)
+            {
                 return Err(Error::Engine("cancelled".into()));
             }
-            let first = (initial.first_downbeat as f64 * position_scale(frames, total as u64)).round() as u64;
+            let first = (initial.first_downbeat as f64 * position_scale(frames, total as u64))
+                .round() as u64;
             let ready = (samples.len() / 2) as u64;
-            if ready < first.saturating_add(runway) { return Ok(()); }
-            let mut preview = pack_rendered(options, path, index, &initial, rate, frames,
-                initial.intro_bpm(), true, false, samples.to_vec(), total as u64)?;
+            if ready < first.saturating_add(runway) {
+                return Ok(());
+            }
+            let mut preview = pack_rendered(
+                options,
+                path,
+                index,
+                &initial,
+                rate,
+                frames,
+                initial.intro_bpm(),
+                true,
+                false,
+                samples.to_vec(),
+                total as u64,
+            )?;
             // Use the same kick/hat refinement as the completed track before
             // publishing the intro as a transition target.
             preview.first_downbeat_out = refine_output_downbeat(
-                samples, hz, first, options.bar_frames() / f64::from(BEATS_PER_BAR),
-            ).min(ready - 1);
+                samples,
+                hz,
+                first,
+                options.bar_frames() / f64::from(BEATS_PER_BAR),
+            )
+            .min(ready - 1);
             let weak = Arc::downgrade(&preview.samples);
             let msg = match sent.last() {
-                Some(previous) => LoaderMsg::Extend { previous: previous.clone(), track: preview, first: false },
+                Some(previous) => LoaderMsg::Extend {
+                    previous: previous.clone(),
+                    track: preview,
+                    first: false,
+                },
                 None => LoaderMsg::Ready(preview, None),
             };
-            if !send_msg(tx, msg, shutdown) { return Err(Error::Engine("cancelled".into())); }
+            if !send_msg(tx, msg, shutdown) {
+                return Err(Error::Engine("cancelled".into()));
+            }
             sent.push(weak);
             let estimated = start.elapsed().as_secs_f64() * total as f64 / ready as f64;
             let buffered = ready - first;
-            let enough = buffered as f64 > estimated * f64::from(hz) * FIRST_LIVE_BRIDGE_TIME_MARGIN;
+            let enough =
+                buffered as f64 > estimated * f64::from(hz) * FIRST_LIVE_BRIDGE_TIME_MARGIN;
             runway = if enough {
-                if buffered >= intro { u64::MAX } else { intro }
+                if buffered >= intro {
+                    u64::MAX
+                } else {
+                    intro
+                }
             } else {
                 runway.saturating_mul(2)
             };
             Ok(())
         };
-        prepare_with_progress(options, path, index, buffer, &initial, false, false, Some(&mut progress))
+        prepare_with_progress(
+            options,
+            path,
+            index,
+            buffer,
+            &initial,
+            false,
+            false,
+            Some(&mut progress),
+        )
     })();
     let msg = match result {
         Ok(track) => match sent.pop() {
-            Some(previous) => LoaderMsg::Extend { previous, track, first: false },
+            Some(previous) => LoaderMsg::Extend {
+                previous,
+                track,
+                first: false,
+            },
             None => LoaderMsg::Ready(track, None),
         },
         Err(_) if sent.last().is_some_and(|pcm| pcm.strong_count() == 0) => return true,
-        Err(err) => LoaderMsg::Failed { index, path: path.to_owned(), message: err.to_string(),
-            attempt: preview_failure(sent) },
+        Err(err) => LoaderMsg::Failed {
+            index,
+            path: path.to_owned(),
+            message: err.to_string(),
+            attempt: preview_failure(sent),
+        },
     };
     send_msg(tx, msg, shutdown)
 }
@@ -3843,7 +4481,14 @@ fn prepare_one_with_shutdown(
     decoded: Option<decode::AudioBuffer>,
 ) -> Result<PreparedTrack> {
     match head_secs {
-        Some(secs) => prepare_track_head_only_with_shutdown(options, path, index, secs, Some(shutdown), decoded),
+        Some(secs) => prepare_track_head_only_with_shutdown(
+            options,
+            path,
+            index,
+            secs,
+            Some(shutdown),
+            decoded,
+        ),
         None => prepare_track_with_shutdown(options, path, index, Some(shutdown), decoded),
     }
 }
@@ -3875,7 +4520,9 @@ fn prepare_track_head_only_with_shutdown(
     let limit = match &cached {
         Some(entry) if entry.sample_rate > 0 => {
             let head_frames = ((head_secs * f64::from(entry.sample_rate)).round() as u64).max(1);
-            Some(decode::DecodeLimit::Frames(entry.first_downbeat.saturating_add(head_frames)))
+            Some(decode::DecodeLimit::Frames(
+                entry.first_downbeat.saturating_add(head_frames),
+            ))
         }
         _ => Some(decode::DecodeLimit::Secs(head_secs)),
     };
@@ -3959,12 +4606,17 @@ fn first_live_bridge_frames(
     if output_per_frame <= prepare_per_frame {
         return None;
     }
-    let bridge = (prepare_per_frame * total_frames as f64 / (output_per_frame - prepare_per_frame)).ceil();
+    let bridge =
+        (prepare_per_frame * total_frames as f64 / (output_per_frame - prepare_per_frame)).ceil();
     (bridge < total_frames as f64).then(|| (bridge as u64).max(head_frames + 1))
 }
 
 fn preview_failure(previews: Vec<Weak<Pcm>>) -> FailedAttempt {
-    if previews.is_empty() { FailedAttempt::BeforeReady } else { FailedAttempt::AfterPreview(previews) }
+    if previews.is_empty() {
+        FailedAttempt::BeforeReady
+    } else {
+        FailedAttempt::AfterPreview(previews)
+    }
 }
 
 fn prepare_first_live(
@@ -3975,7 +4627,9 @@ fn prepare_first_live(
     shutdown: &AtomicBool,
     decoded: Option<decode::AudioBuffer>,
 ) -> bool {
-    prepare_live(options, path, index, shutdown, decoded, |msg| send_msg(tx, msg, shutdown))
+    prepare_live(options, path, index, shutdown, decoded, |msg| {
+        send_msg(tx, msg, shutdown)
+    })
 }
 
 fn prepare_live(
@@ -3991,7 +4645,8 @@ fn prepare_live(
     let mut early = None;
     let mut previews = Vec::new();
     let mut publish = |head: decode::AudioBuffer, whole: Option<&decode::AudioBuffer>| {
-        let (analysis, provisional) = cache::get_cached_or_provisional(path, &options.cache_dir, whole.unwrap_or(&head))?;
+        let (analysis, provisional) =
+            cache::get_cached_or_provisional(path, &options.cache_dir, whole.unwrap_or(&head))?;
         let initial = FirstLivePreparation::from_analysis(&analysis);
         let started = std::time::Instant::now();
         let (rate, frames) = (head.sample_rate, head.frames);
@@ -4006,16 +4661,31 @@ fn prepare_live(
             // enough beyond it to finish rendering at the measured throughput.
             let first = if initial.first_downbeat < frames {
                 (initial.first_downbeat as f64 * position_scale(frames, total as u64)).round()
-            } else { 0.0 };
+            } else {
+                0.0
+            };
             let ready = (samples.len() / 2) as f64;
             let remaining = started.elapsed().as_secs_f64() * (total as f64 - ready) / ready;
             let hz = options.output_sample_rate;
-            if ready - first <= remaining * FIRST_LIVE_BRIDGE_TIME_MARGIN * f64::from(hz)
-                + declick_frames(hz) as f64 {
+            if ready - first
+                <= remaining * FIRST_LIVE_BRIDGE_TIME_MARGIN * f64::from(hz)
+                    + declick_frames(hz) as f64
+            {
                 return Ok(());
             }
-            let track = pack_rendered(options, path, index, &initial, rate, frames,
-                initial.intro_bpm(), true, false, samples.to_vec(), total as u64)?;
+            let track = pack_rendered(
+                options,
+                path,
+                index,
+                &initial,
+                rate,
+                frames,
+                initial.intro_bpm(),
+                true,
+                false,
+                samples.to_vec(),
+                total as u64,
+            )?;
             let weak = Arc::downgrade(&track.samples);
             if !send(LoaderMsg::Ready(track, None)) {
                 return Err(Error::Engine("cancelled".into()));
@@ -4023,8 +4693,20 @@ fn prepare_live(
             previews.push(weak);
             Ok(())
         };
-        let preview = prepare_with_progress(options, path, index, head, &initial, true, false,
-            if capture_provenance { None } else { Some(&mut emit) })?;
+        let preview = prepare_with_progress(
+            options,
+            path,
+            index,
+            head,
+            &initial,
+            true,
+            false,
+            if capture_provenance {
+                None
+            } else {
+                Some(&mut emit)
+            },
+        )?;
         let prepare_secs = started.elapsed().as_secs_f64();
         let output_secs = preview.frames as f64 / f64::from(options.output_sample_rate);
         if capture_provenance {
@@ -4060,11 +4742,11 @@ fn prepare_live(
                 return false;
             }
             return send(LoaderMsg::Failed {
-                    index,
-                    path: path.to_path_buf(),
-                    message: e.to_string(),
-                    attempt: preview_failure(previews),
-                });
+                index,
+                path: path.to_path_buf(),
+                message: e.to_string(),
+                attempt: preview_failure(previews),
+            });
         }
     };
     if shutdown.load(Ordering::SeqCst) {
@@ -4085,50 +4767,59 @@ fn prepare_live(
         };
         if let Err(e) = publish(head, Some(&buffer)) {
             return send(LoaderMsg::Failed {
-                index, path: path.to_path_buf(), message: e.to_string(),
+                index,
+                path: path.to_path_buf(),
+                message: e.to_string(),
                 attempt: preview_failure(previews),
             });
         }
     }
     let mut post_preview_failure = None;
-    let (analysis, used_provisional) = if let Some((analysis, provisional, prepare_secs, output_secs)) = early {
-        let initial_analysis = FirstLivePreparation::from_analysis(&analysis);
+    let (analysis, used_provisional) =
+        if let Some((analysis, provisional, prepare_secs, output_secs)) = early {
+            let initial_analysis = FirstLivePreparation::from_analysis(&analysis);
 
-        // A recorded replay regenerates exactly the preview and the full track, so a
-        // capture keeps those two stages.
-        let bridge_frames = (!capture_provenance)
-            .then(|| first_live_bridge_frames(head_frames, buffer.frames, output_secs, prepare_secs))
-            .flatten();
-        if let Some(bridge_frames) = bridge_frames {
-            if shutdown.load(Ordering::SeqCst) {
-                return false;
-            }
-            let bridge = decode::AudioBuffer {
-                sample_rate: buffer.sample_rate,
-                frames: bridge_frames,
-                samples: buffer.samples[..bridge_frames as usize * 2].to_vec(),
-            };
-            match finish_prepare(options, path, index, bridge, &initial_analysis, true, false) {
-                Ok(bridge) => {
-                    previews.push(Arc::downgrade(&bridge.samples));
-                    if !send(LoaderMsg::Upgrade(bridge, None)) {
-                        return false;
-                    }
+            // A recorded replay regenerates exactly the preview and the full track, so a
+            // capture keeps those two stages.
+            let bridge_frames = (!capture_provenance)
+                .then(|| {
+                    first_live_bridge_frames(head_frames, buffer.frames, output_secs, prepare_secs)
+                })
+                .flatten();
+            if let Some(bridge_frames) = bridge_frames {
+                if shutdown.load(Ordering::SeqCst) {
+                    return false;
                 }
-                Err(e) => warn!("first-live bridge for '{}' failed: {e}", path.display()),
+                let bridge = decode::AudioBuffer {
+                    sample_rate: buffer.sample_rate,
+                    frames: bridge_frames,
+                    samples: buffer.samples[..bridge_frames as usize * 2].to_vec(),
+                };
+                match finish_prepare(options, path, index, bridge, &initial_analysis, true, false) {
+                    Ok(bridge) => {
+                        previews.push(Arc::downgrade(&bridge.samples));
+                        if !send(LoaderMsg::Upgrade(bridge, None)) {
+                            return false;
+                        }
+                    }
+                    Err(e) => warn!("first-live bridge for '{}' failed: {e}", path.display()),
+                }
             }
-        }
-        post_preview_failure = Some(preview_failure(previews));
-        (analysis, provisional)
-    } else {
-        match cache::get_cached_or_provisional(path, &options.cache_dir, &buffer) {
-            Ok(value) => value,
-            Err(e) => return send(LoaderMsg::Failed {
-                index, path: path.to_path_buf(), message: e.to_string(),
-                attempt: FailedAttempt::BeforeReady,
-            }),
-        }
-    };
+            post_preview_failure = Some(preview_failure(previews));
+            (analysis, provisional)
+        } else {
+            match cache::get_cached_or_provisional(path, &options.cache_dir, &buffer) {
+                Ok(value) => value,
+                Err(e) => {
+                    return send(LoaderMsg::Failed {
+                        index,
+                        path: path.to_path_buf(),
+                        message: e.to_string(),
+                        attempt: FailedAttempt::BeforeReady,
+                    })
+                }
+            }
+        };
     let initial_analysis = FirstLivePreparation::from_analysis(&analysis);
 
     if shutdown.load(Ordering::SeqCst) {
@@ -4140,11 +4831,13 @@ fn prepare_live(
             Ok(a) => a,
             Err(e) => {
                 return send(LoaderMsg::Failed {
-                        index,
-                        path: path.to_path_buf(),
-                        message: e.to_string(),
-                        attempt: post_preview_failure.clone().unwrap_or(FailedAttempt::BeforeReady),
-                    });
+                    index,
+                    path: path.to_path_buf(),
+                    message: e.to_string(),
+                    attempt: post_preview_failure
+                        .clone()
+                        .unwrap_or(FailedAttempt::BeforeReady),
+                });
             }
         }
     } else {
@@ -4158,28 +4851,60 @@ fn prepare_live(
     let total_frames = buffer.frames;
     let full_analysis = FirstLivePreparation::from_analysis(&analysis);
     let mut check = |_: &[f32], _: usize| {
-        if shutdown.load(Ordering::Relaxed) { Err(Error::Engine("cancelled".into())) } else { Ok(()) }
+        if shutdown.load(Ordering::Relaxed) {
+            Err(Error::Engine("cancelled".into()))
+        } else {
+            Ok(())
+        }
     };
-    let full = match prepare_with_progress(options, path, index, buffer, &full_analysis, false, false,
-        if capture_provenance { None } else { Some(&mut check) }) {
+    let full = match prepare_with_progress(
+        options,
+        path,
+        index,
+        buffer,
+        &full_analysis,
+        false,
+        false,
+        if capture_provenance {
+            None
+        } else {
+            Some(&mut check)
+        },
+    ) {
         Ok(t) => t,
         Err(e) => {
             return send(LoaderMsg::Failed {
-                    index,
-                    path: path.to_path_buf(),
-                    message: e.to_string(),
-                    attempt: post_preview_failure.clone().unwrap_or(FailedAttempt::BeforeReady),
-                });
+                index,
+                path: path.to_path_buf(),
+                message: e.to_string(),
+                attempt: post_preview_failure
+                    .clone()
+                    .unwrap_or(FailedAttempt::BeforeReady),
+            });
         }
     };
 
     let provenance = if let Some(decoded_input_sha256) = decoded_input_sha256 {
         let full_prepared_sha256 = hash_track(&full);
-        let recipe = Arc::new(FirstLiveReplayRecipe { occurrence_index: index, decoded_input_sha256, input_sample_rate,
-            input_frames, preview: initial_analysis, full: full_analysis, has_preview, preview_used_provisional: used_provisional });
-        let evidence = FirstLiveReplayEvidence { playlist_index: index, build_revision: build_revision(), decoded_input_sha256,
-            preview_prepared_sha256: preview_prepared_sha256.unwrap_or(full_prepared_sha256), full_prepared_sha256,
-            preparation_sha256: hash_recipe(&recipe), preview_used_provisional: used_provisional };
+        let recipe = Arc::new(FirstLiveReplayRecipe {
+            occurrence_index: index,
+            decoded_input_sha256,
+            input_sample_rate,
+            input_frames,
+            preview: initial_analysis,
+            full: full_analysis,
+            has_preview,
+            preview_used_provisional: used_provisional,
+        });
+        let evidence = FirstLiveReplayEvidence {
+            playlist_index: index,
+            build_revision: build_revision(),
+            decoded_input_sha256,
+            preview_prepared_sha256: preview_prepared_sha256.unwrap_or(full_prepared_sha256),
+            full_prepared_sha256,
+            preparation_sha256: hash_recipe(&recipe),
+            preview_used_provisional: used_provisional,
+        };
         Some(FirstLiveProvenance { evidence, recipe })
     } else {
         None
@@ -4239,11 +4964,17 @@ fn hash_track(track: &PreparedTrack) -> [u8; 32] {
 
 fn build_revision() -> [u8; 20] {
     let revision = env!("FUNKOT_REPLAY_BUILD_REVISION");
-    if revision.len() != 40 { return [0; 20]; }
+    if revision.len() != 40 {
+        return [0; 20];
+    }
     let mut bytes = [0; 20];
     for (i, pair) in revision.as_bytes().chunks(2).enumerate() {
-        let Ok(pair) = std::str::from_utf8(pair) else { return [0; 20]; };
-        let Ok(value) = u8::from_str_radix(pair, 16) else { return [0; 20]; };
+        let Ok(pair) = std::str::from_utf8(pair) else {
+            return [0; 20];
+        };
+        let Ok(value) = u8::from_str_radix(pair, 16) else {
+            return [0; 20];
+        };
         bytes[i] = value;
     }
     bytes
@@ -4255,7 +4986,10 @@ fn hash_recipe(recipe: &FirstLiveReplayRecipe) -> [u8; 32] {
     hash.update(recipe.decoded_input_sha256);
     hash.update(recipe.input_sample_rate.to_le_bytes());
     hash.update(recipe.input_frames.to_le_bytes());
-    hash.update([recipe.has_preview as u8, recipe.preview_used_provisional as u8]);
+    hash.update([
+        recipe.has_preview as u8,
+        recipe.preview_used_provisional as u8,
+    ]);
     for snapshot in [&recipe.preview, &recipe.full] {
         hash.update(snapshot.intro_bpm_bits);
         hash.update(snapshot.first_downbeat.to_le_bytes());
@@ -4280,53 +5014,116 @@ fn prepare_first_live_with_analyses(
     let input_sample_rate = buffer.sample_rate;
     let input_frames = buffer.frames;
     let head_frames = ((FIRST_LIVE_HEAD_SECS * f64::from(buffer.sample_rate)).round() as u64)
-        .min(buffer.frames).max(1);
+        .min(buffer.frames)
+        .max(1);
     let preview = if head_frames < buffer.frames {
-        let head = decode::AudioBuffer { sample_rate: buffer.sample_rate, frames: head_frames,
-            samples: buffer.samples[..head_frames as usize * 2].to_vec() };
-        Some(finish_prepare(options, path, index, head, &initial, true, false)?)
-    } else { None };
+        let head = decode::AudioBuffer {
+            sample_rate: buffer.sample_rate,
+            frames: head_frames,
+            samples: buffer.samples[..head_frames as usize * 2].to_vec(),
+        };
+        Some(finish_prepare(
+            options, path, index, head, &initial, true, false,
+        )?)
+    } else {
+        None
+    };
     let full = finish_prepare(options, path, index, buffer, &full_analysis, false, false)?;
     let has_preview = preview.is_some();
     let initial_track = preview.unwrap_or_else(|| full.clone());
-    let recipe = Arc::new(FirstLiveReplayRecipe { occurrence_index: index, decoded_input_sha256, input_sample_rate,
-        input_frames, preview: initial, full: full_analysis, has_preview, preview_used_provisional: used_provisional });
-    let evidence = FirstLiveReplayEvidence { playlist_index: index, build_revision: build_revision(), decoded_input_sha256,
-        preview_prepared_sha256: hash_track(&initial_track), full_prepared_sha256: hash_track(&full),
-        preparation_sha256: hash_recipe(&recipe), preview_used_provisional: used_provisional };
-    Ok(PreparedFirstLive { initial: initial_track, full: has_preview.then_some(full), evidence, recipe })
+    let recipe = Arc::new(FirstLiveReplayRecipe {
+        occurrence_index: index,
+        decoded_input_sha256,
+        input_sample_rate,
+        input_frames,
+        preview: initial,
+        full: full_analysis,
+        has_preview,
+        preview_used_provisional: used_provisional,
+    });
+    let evidence = FirstLiveReplayEvidence {
+        playlist_index: index,
+        build_revision: build_revision(),
+        decoded_input_sha256,
+        preview_prepared_sha256: hash_track(&initial_track),
+        full_prepared_sha256: hash_track(&full),
+        preparation_sha256: hash_recipe(&recipe),
+        preview_used_provisional: used_provisional,
+    };
+    Ok(PreparedFirstLive {
+        initial: initial_track,
+        full: has_preview.then_some(full),
+        evidence,
+        recipe,
+    })
 }
 
 /// Prepare exactly the staged first-live buffers from the current cache state.
-pub fn prepare_first_live_replay(options: &EngineOptions, path: &Path, index: usize) -> Result<PreparedFirstLive> {
+pub fn prepare_first_live_replay(
+    options: &EngineOptions,
+    path: &Path,
+    index: usize,
+) -> Result<PreparedFirstLive> {
     let buffer = decode::decode_file(path)?;
-    let (analysis, used_provisional) = cache::get_cached_or_provisional(path, &options.cache_dir, &buffer)?;
+    let (analysis, used_provisional) =
+        cache::get_cached_or_provisional(path, &options.cache_dir, &buffer)?;
     let initial = FirstLivePreparation::from_analysis(&analysis);
     let full = if used_provisional {
-        FirstLivePreparation::from_analysis(&cache::get_or_analyze(path, &options.cache_dir, &buffer)?)
-    } else { initial.clone() };
-    prepare_first_live_with_analyses(options, path, index, buffer, initial, full, used_provisional)
+        FirstLivePreparation::from_analysis(&cache::get_or_analyze(
+            path,
+            &options.cache_dir,
+            &buffer,
+        )?)
+    } else {
+        initial.clone()
+    };
+    prepare_first_live_with_analyses(
+        options,
+        path,
+        index,
+        buffer,
+        initial,
+        full,
+        used_provisional,
+    )
 }
 
 /// Regenerate from an untrusted recorded recipe and require the captured evidence.
 pub fn prepare_first_live_replay_from_recorded(
-    options: &EngineOptions, path: &Path, index: usize, recipe: &FirstLiveReplayRecipe,
+    options: &EngineOptions,
+    path: &Path,
+    index: usize,
+    recipe: &FirstLiveReplayRecipe,
     expected: FirstLiveReplayEvidence,
 ) -> Result<PreparedFirstLive> {
     if !expected.is_comparable() || expected.build_revision != build_revision() {
-        return Err(Error::Engine("first-live replay producer build revision is unavailable or different".into()));
+        return Err(Error::Engine(
+            "first-live replay producer build revision is unavailable or different".into(),
+        ));
     }
     recipe.validate()?;
     if recipe.occurrence_index != index || expected.playlist_index != index {
-        return Err(Error::Engine("first-live replay occurrence mismatch".into()));
+        return Err(Error::Engine(
+            "first-live replay occurrence mismatch".into(),
+        ));
     }
     let buffer = decode::decode_file(path)?;
-    if buffer.sample_rate != recipe.input_sample_rate || buffer.frames != recipe.input_frames
-        || hash_audio(&buffer) != recipe.decoded_input_sha256 || recipe.decoded_input_sha256 != expected.decoded_input_sha256 {
+    if buffer.sample_rate != recipe.input_sample_rate
+        || buffer.frames != recipe.input_frames
+        || hash_audio(&buffer) != recipe.decoded_input_sha256
+        || recipe.decoded_input_sha256 != expected.decoded_input_sha256
+    {
         return Err(Error::Engine("first-live replay input mismatch".into()));
     }
-    let prepared = prepare_first_live_with_analyses(options, path, index, buffer, recipe.preview.clone(),
-        recipe.full.clone(), recipe.preview_used_provisional)?;
+    let prepared = prepare_first_live_with_analyses(
+        options,
+        path,
+        index,
+        buffer,
+        recipe.preview.clone(),
+        recipe.full.clone(),
+        recipe.preview_used_provisional,
+    )?;
     if prepared.evidence != expected {
         return Err(Error::Engine("first-live replay evidence mismatch".into()));
     }
@@ -4362,7 +5159,15 @@ fn prepare_track_with_shutdown(
     if shutdown.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
         return Err(Error::Engine("cancelled".into()));
     }
-    finish_prepare(options, path, index, buffer, &FirstLivePreparation::from_analysis(&analysis), false, false)
+    finish_prepare(
+        options,
+        path,
+        index,
+        buffer,
+        &FirstLivePreparation::from_analysis(&analysis),
+        false,
+        false,
+    )
 }
 
 fn finish_prepare(
@@ -4374,7 +5179,9 @@ fn finish_prepare(
     preview: bool,
     head_only: bool,
 ) -> Result<PreparedTrack> {
-    prepare_with_progress(options, path, index, buffer, analysis, preview, head_only, None)
+    prepare_with_progress(
+        options, path, index, buffer, analysis, preview, head_only, None,
+    )
 }
 
 type RenderProgress<'a> = &'a mut dyn FnMut(&[f32], usize) -> Result<()>;
@@ -4402,25 +5209,55 @@ fn prepare_with_progress(
 
     let rendered = match (options.pitch_mode, progress) {
         (crate::PitchMode::Preserve, Some(progress)) => stretch::stream::render(
-            buffer.samples, sample_rate, options.output_sample_rate, speed, progress,
+            buffer.samples,
+            sample_rate,
+            options.output_sample_rate,
+            speed,
+            progress,
         )?,
         _ => stretch::render_track_owned(
-            buffer.samples, sample_rate, options.output_sample_rate, speed, options.pitch_mode,
+            buffer.samples,
+            sample_rate,
+            options.output_sample_rate,
+            speed,
+            options.pitch_mode,
         )?,
     };
     let total = (rendered.len() / 2) as u64;
-    pack_rendered(options, path, index, analysis, sample_rate, in_frames, intro_bpm,
-        preview, head_only, rendered, total)
+    pack_rendered(
+        options,
+        path,
+        index,
+        analysis,
+        sample_rate,
+        in_frames,
+        intro_bpm,
+        preview,
+        head_only,
+        rendered,
+        total,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
 fn pack_rendered(
-    options: &EngineOptions, path: &Path, index: usize, analysis: &FirstLivePreparation,
-    sample_rate: u32, in_frames: u64, intro_bpm: f64, preview: bool, head_only: bool,
-    mut rendered: Vec<f32>, total: u64,
+    options: &EngineOptions,
+    path: &Path,
+    index: usize,
+    analysis: &FirstLivePreparation,
+    sample_rate: u32,
+    in_frames: u64,
+    intro_bpm: f64,
+    preview: bool,
+    head_only: bool,
+    mut rendered: Vec<f32>,
+    total: u64,
 ) -> Result<PreparedTrack> {
     if preview {
-        fade_out_tail(&mut rendered, declick_frames(options.output_sample_rate) as usize);
+        fade_out_tail(
+            &mut rendered,
+            declick_frames(options.output_sample_rate) as usize,
+        );
     }
 
     let out_frames = (rendered.len() / 2) as u64;
@@ -4496,7 +5333,9 @@ fn fade_out_tail(samples: &mut [f32], tail_frames: usize) {
 }
 
 fn declick_frames(sample_rate: u32) -> u64 {
-    (HEAD_DECLICK_SECS * f64::from(sample_rate)).round().max(2.0) as u64
+    (HEAD_DECLICK_SECS * f64::from(sample_rate))
+        .round()
+        .max(2.0) as u64
 }
 
 #[inline]
@@ -4612,7 +5451,10 @@ pub fn refine_output_downbeat(
 /// - End-anchored outro: phase locked on the sparse **outro tail**, then walked
 ///   back `outro_bars`. May differ from the intro grid by ~0.5–1 beat;
 ///   [`align_next_entry_with_phase_hypotheses`] selects the better sync.
-#[allow(clippy::too_many_arguments, reason = "public signature used by diagnostics")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "public signature used by diagnostics"
+)]
 pub fn prepare_output_markers(
     interleaved_stereo: &[f32],
     sample_rate: u32,
@@ -4808,7 +5650,11 @@ mod tests {
     }
 
     fn future_engine(indices: &[usize]) -> Engine {
-        let mut engine = Engine::from_prepared(EngineOptions::default(), indices.iter().map(|i| future_track(*i)).collect()).unwrap();
+        let mut engine = Engine::from_prepared(
+            EngineOptions::default(),
+            indices.iter().map(|i| future_track(*i)).collect(),
+        )
+        .unwrap();
         engine.set_realtime(true);
         engine
     }
@@ -4829,14 +5675,21 @@ mod tests {
         next.first_downbeat_out = 7;
         next.intro_bars = 0;
 
-        let mut engine = Engine::from_prepared(EngineOptions::default(), vec![active, next]).unwrap();
+        let mut engine =
+            Engine::from_prepared(EngineOptions::default(), vec![active, next]).unwrap();
         engine.set_realtime(true);
         let mut audio = [0.0; 2];
         for _ in 0..8 {
             engine.render(&mut audio);
-            if engine.poll_events().iter().any(|event| matches!(event,
-                EngineEvent::TransitionStarted { entry_frame_out: 7, .. }
-            )) {
+            if engine.poll_events().iter().any(|event| {
+                matches!(
+                    event,
+                    EngineEvent::TransitionStarted {
+                        entry_frame_out: 7,
+                        ..
+                    }
+                )
+            }) {
                 return;
             }
         }
@@ -4864,7 +5717,10 @@ mod tests {
             engine.begin_transition(0);
 
             assert_eq!(engine.transition.as_ref().unwrap().simple, frames == 128);
-            assert_eq!(engine.active.as_ref().unwrap().playhead, if frames == 128 { 96 } else { 95 });
+            assert_eq!(
+                engine.active.as_ref().unwrap().playhead,
+                if frames == 128 { 96 } else { 95 }
+            );
         }
     }
 
@@ -4902,8 +5758,13 @@ mod tests {
         first.first_downbeat_out = u64::MAX;
         let mut engine = Engine::from_prepared(EngineOptions::default(), vec![first]).unwrap();
         assert_eq!(engine.active.as_ref().unwrap().playhead, 7);
-        assert!(engine.poll_events().iter().any(|event| matches!(event,
-            EngineEvent::TrackStarted { entry_frame_out: 7, .. })));
+        assert!(engine.poll_events().iter().any(|event| matches!(
+            event,
+            EngineEvent::TrackStarted {
+                entry_frame_out: 7,
+                ..
+            }
+        )));
         assert_eq!(engine.render_one_frame(), (0.5, 0.5));
     }
 
@@ -4923,7 +5784,8 @@ mod tests {
         next.first_downbeat_out = 7;
         next.intro_bars = 16;
 
-        let mut engine = Engine::from_prepared(EngineOptions::default(), vec![active, next]).unwrap();
+        let mut engine =
+            Engine::from_prepared(EngineOptions::default(), vec![active, next]).unwrap();
         engine.active.as_mut().unwrap().playhead = 15;
         engine.phase_align_ready = Some((15, 7, 1));
         engine.phase_align_rx = None;
@@ -4931,7 +5793,10 @@ mod tests {
 
         engine.begin_transition(0);
 
-        let transition = engine.transition.as_ref().expect("simple fallback transition");
+        let transition = engine
+            .transition
+            .as_ref()
+            .expect("simple fallback transition");
         assert!(transition.simple);
         assert_eq!(transition.fade_in_end, 1);
         assert_eq!(transition.fade_out_end, 1);
@@ -4982,7 +5847,9 @@ mod tests {
         next.first_downbeat_out = 8;
         engine.poll_events();
 
-        let plan = engine.manual_simple_plan(NavAction::TransitionToNext, "end marker").unwrap();
+        let plan = engine
+            .manual_simple_plan(NavAction::TransitionToNext, "end marker")
+            .unwrap();
         assert!(plan.simple);
         assert_eq!(plan.entry, 7);
         engine.commit_manual_plan(plan);
@@ -4994,7 +5861,11 @@ mod tests {
     #[test]
     fn unrepresentable_bar_frame_geometry_is_rejected_at_ingress() {
         for (rate, sample_rate) in [(f64::MAX, 44_100), (f64::MIN_POSITIVE, 44_100), (30.0, 1)] {
-            let options = EngineOptions { rate, output_sample_rate: sample_rate, ..EngineOptions::default() };
+            let options = EngineOptions {
+                rate,
+                output_sample_rate: sample_rate,
+                ..EngineOptions::default()
+            };
             assert!(Engine::new(options.clone(), Vec::new()).is_err());
             assert!(Engine::from_prepared(options, vec![future_track(0)]).is_err());
         }
@@ -5020,15 +5891,25 @@ mod tests {
         let shutdown = Arc::new(AtomicBool::new(false));
         let flag = shutdown.clone();
         let join = thread::spawn(move || {
-            if start.recv().is_ok() { prepared_loader_main(tracks, tx, permit_rx, flag); }
+            if start.recv().is_ok() {
+                prepared_loader_main(tracks, tx, permit_rx, flag);
+            }
         });
-        PreparedSourceReplacement { activate, shutdown, rx, permit_tx, join }
+        PreparedSourceReplacement {
+            activate,
+            shutdown,
+            rx,
+            permit_tx,
+            join,
+        }
     }
 
     fn wait_future(engine: &mut Engine) {
         for _ in 0..200 {
             engine.drain_loader();
-            if engine.ready_ahead() > 0 { return; }
+            if engine.ready_ahead() > 0 {
+                return;
+            }
             thread::sleep(Duration::from_millis(2));
         }
         panic!("replacement not delivered");
@@ -5045,11 +5926,17 @@ mod tests {
         let retired = engine.commit_future_update(token, future_replacement(vec![future_track(2)]));
         drop(retired);
         assert_eq!(engine.active.as_ref().unwrap().playhead, 10);
-        assert!(Arc::ptr_eq(&samples, &engine.active.as_ref().unwrap().track.samples));
+        assert!(Arc::ptr_eq(
+            &samples,
+            &engine.active.as_ref().unwrap().track.samples
+        ));
         wait_future(&mut engine);
         engine.render(&mut [0.0; 110]);
         assert_eq!(engine.current_index(), Some(2));
-        assert!(engine.poll_events().iter().any(|e| matches!(e, EngineEvent::TrackStarted { index: 2, .. })));
+        assert!(engine
+            .poll_events()
+            .iter()
+            .any(|e| matches!(e, EngineEvent::TrackStarted { index: 2, .. })));
     }
 
     #[test]
@@ -5058,7 +5945,10 @@ mod tests {
         engine.render(&mut [0.0; 128]);
         assert!(engine.finished);
         let token = engine.begin_future_update().unwrap();
-        drop(engine.commit_future_update(token, future_replacement(vec![future_track(2), future_track(3)])));
+        drop(engine.commit_future_update(
+            token,
+            future_replacement(vec![future_track(2), future_track(3)]),
+        ));
         wait_future(&mut engine);
         for _ in 0..10 {
             engine.poll_events();
@@ -5083,12 +5973,22 @@ mod tests {
             let mut track = upgrade_test_track("resume.wav", frames + 3, 0.0, 0.75, false);
             track.playlist_index = 2;
             track.first_downbeat_out = 3;
-            track.samples = Arc::new((0..frames + 3).flat_map(|i| {
-                let phase = i as f32 * 0.03;
-                [0.4 + 0.1 * phase.sin(), -0.3 + 0.1 * phase.cos()]
-            }).collect());
-            let reference: Vec<_> = track.samples.to_vec()[6..].iter().map(|x| x * track.gain_linear).collect();
-            let options = EngineOptions { output_sample_rate: sample_rate, ..EngineOptions::default() };
+            track.samples = Arc::new(
+                (0..frames + 3)
+                    .flat_map(|i| {
+                        let phase = i as f32 * 0.03;
+                        [0.4 + 0.1 * phase.sin(), -0.3 + 0.1 * phase.cos()]
+                    })
+                    .collect(),
+            );
+            let reference: Vec<_> = track.samples.to_vec()[6..]
+                .iter()
+                .map(|x| x * track.gain_linear)
+                .collect();
+            let options = EngineOptions {
+                output_sample_rate: sample_rate,
+                ..EngineOptions::default()
+            };
             let mut fresh = Engine::from_prepared(options.clone(), vec![track.clone()]).unwrap();
             assert!(fresh.resume());
             let mut first = [0.0; 2];
@@ -5097,7 +5997,8 @@ mod tests {
 
             let mut outputs = Vec::new();
             for chunk in [1, 17, 4096] {
-                let mut engine = Engine::from_prepared(options.clone(), vec![future_track(1)]).unwrap();
+                let mut engine =
+                    Engine::from_prepared(options.clone(), vec![future_track(1)]).unwrap();
                 engine.render(&mut [0.0; 128]);
                 assert!(engine.finished);
                 engine.poll_events();
@@ -5119,19 +6020,41 @@ mod tests {
                     assert_eq!(engine.render(&mut audio), want);
                     output.extend(audio);
                 }
-                let starts: Vec<_> = engine.poll_events().into_iter().filter_map(|e| {
-                    if let EngineEvent::TrackStarted { index, .. } = e { Some(index) } else { None }
-                }).collect();
+                let starts: Vec<_> = engine
+                    .poll_events()
+                    .into_iter()
+                    .filter_map(|e| {
+                        if let EngineEvent::TrackStarted { index, .. } = e {
+                            Some(index)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
                 assert_eq!(starts, vec![2]);
                 assert_eq!(&output[..2], &[0.0; 2]);
                 assert_eq!(&output[(span - 1) * 2..], &reference[(span - 1) * 2..]);
                 for channel in 0..2 {
-                    let raw_step = reference.as_chunks::<2>().0.iter().map(|f| f[channel]).collect::<Vec<_>>()
-                        .windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+                    let raw_step = reference
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|f| f[channel])
+                        .collect::<Vec<_>>()
+                        .windows(2)
+                        .map(|w| (w[1] - w[0]).abs())
+                        .fold(0.0f32, f32::max);
                     let peak = reference.iter().map(|x| x.abs()).fold(0.0f32, f32::max);
                     let bound = raw_step + peak / (span - 1) as f32;
-                    let step = output.as_chunks::<2>().0.iter().map(|f| f[channel]).collect::<Vec<_>>()
-                        .windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+                    let step = output
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|f| f[channel])
+                        .collect::<Vec<_>>()
+                        .windows(2)
+                        .map(|w| (w[1] - w[0]).abs())
+                        .fold(0.0f32, f32::max);
                     assert!(step <= bound + f32::EPSILON);
                     assert!(reference[channel].abs() > bound);
                 }
@@ -5174,7 +6097,16 @@ mod tests {
 
     #[test]
     fn future_commit_retires_prepared_preparing_and_old_messages_and_permits() {
-        for late in [LoaderMsg::Ready(future_track(3), None), LoaderMsg::Failed { index: 3, path: "same.wav".into(), message: "old failure".into(), attempt: FailedAttempt::BeforeReady }, LoaderMsg::Exhausted] {
+        for late in [
+            LoaderMsg::Ready(future_track(3), None),
+            LoaderMsg::Failed {
+                index: 3,
+                path: "same.wav".into(),
+                message: "old failure".into(),
+                attempt: FailedAttempt::BeforeReady,
+            },
+            LoaderMsg::Exhausted,
+        ] {
             let mut engine = future_engine(&[1, 2]);
             let (old_tx, old_rx) = mpsc::sync_channel(1);
             engine.loader_rx = old_rx;
@@ -5182,16 +6114,22 @@ mod tests {
             engine.permit_tx = Some(old_permits);
             engine.head_queue.push_back(future_track(4));
             let token = engine.begin_future_update().unwrap();
-            let retired = engine.commit_future_update(token, future_replacement(vec![future_track(5)]));
+            let retired =
+                engine.commit_future_update(token, future_replacement(vec![future_track(5)]));
             old_tx.try_send(late).unwrap();
             engine.release_permit();
             assert!(old_permit_rx.try_recv().is_err());
             wait_future(&mut engine);
             assert_eq!(engine.next_track.as_ref().unwrap().playlist_index, 5);
             assert!(engine.head_queue.is_empty());
-            assert!(!engine.poll_events().iter().any(|e| matches!(e, EngineEvent::TrackFailed { .. })));
+            assert!(!engine
+                .poll_events()
+                .iter()
+                .any(|e| matches!(e, EngineEvent::TrackFailed { .. })));
             drop(retired);
-            assert!(old_tx.try_send(LoaderMsg::Ready(future_track(3), None)).is_err());
+            assert!(old_tx
+                .try_send(LoaderMsg::Ready(future_track(3), None))
+                .is_err());
         }
     }
 
@@ -5215,19 +6153,31 @@ mod tests {
     fn future_busy_refusal_is_atomic_and_preview_upgrade_is_protected() {
         let mut engine = future_engine(&[1, 2]);
         engine.active.as_mut().unwrap().track.preview = true;
-        assert_eq!(engine.begin_future_update().unwrap_err(), FutureUpdateBusy::PreviewUpgrade);
+        assert_eq!(
+            engine.begin_future_update().unwrap_err(),
+            FutureUpdateBusy::PreviewUpgrade
+        );
         assert_eq!(engine.current_index(), Some(1));
         assert_eq!(engine.ready_ahead(), 1);
         assert!(engine.future_fence.is_none());
         engine.active.as_mut().unwrap().track.preview = false;
         engine.manual_action = Some(NavAction::TransitionToNext);
-        assert_eq!(engine.begin_future_update().unwrap_err(), FutureUpdateBusy::Navigation);
+        assert_eq!(
+            engine.begin_future_update().unwrap_err(),
+            FutureUpdateBusy::Navigation
+        );
         engine.manual_action = None;
         engine.active.as_mut().unwrap().playhead = 64;
-        assert_eq!(engine.begin_future_update().unwrap_err(), FutureUpdateBusy::NoRunway);
+        assert_eq!(
+            engine.begin_future_update().unwrap_err(),
+            FutureUpdateBusy::NoRunway
+        );
         engine.active.as_mut().unwrap().track.head_only = true;
         let token = engine.begin_future_update().unwrap();
-        assert_eq!(engine.begin_future_update().unwrap_err(), FutureUpdateBusy::UpdateInProgress);
+        assert_eq!(
+            engine.begin_future_update().unwrap_err(),
+            FutureUpdateBusy::UpdateInProgress
+        );
         engine.abort_future_update(token);
     }
 
@@ -5238,18 +6188,33 @@ mod tests {
         assert_eq!(engine.current_index(), Some(1));
         let (tx, rx) = mpsc::sync_channel(1);
         engine.loader_rx = rx;
-        tx.try_send(LoaderMsg::Failed { index: 3, path: "same.wav".into(), message: "bad".into(), attempt: FailedAttempt::BeforeReady }).unwrap();
+        tx.try_send(LoaderMsg::Failed {
+            index: 3,
+            path: "same.wav".into(),
+            message: "bad".into(),
+            attempt: FailedAttempt::BeforeReady,
+        })
+        .unwrap();
         engine.drain_loader();
         let token = engine.begin_future_update().unwrap();
         drop(engine.commit_future_update(token, future_replacement(vec![future_track(4)])));
-        assert!(engine.poll_events().iter().any(|e| matches!(e, EngineEvent::TrackFailed { index: 3, .. })));
+        assert!(engine
+            .poll_events()
+            .iter()
+            .any(|e| matches!(e, EngineEvent::TrackFailed { index: 3, .. })));
     }
 
     #[test]
     fn future_queued_navigation_refuses_without_losing_the_command() {
         let mut engine = future_engine(&[1, 2]);
-        engine.nav_sender().try_send(NavAction::JumpToNextIntro).unwrap();
-        assert_eq!(engine.begin_future_update().unwrap_err(), FutureUpdateBusy::Navigation);
+        engine
+            .nav_sender()
+            .try_send(NavAction::JumpToNextIntro)
+            .unwrap();
+        assert_eq!(
+            engine.begin_future_update().unwrap_err(),
+            FutureUpdateBusy::Navigation
+        );
         assert_eq!(engine.current_index(), Some(1));
         assert_eq!(engine.ready_ahead(), 1);
         engine.render(&mut [0.0; 2]);
@@ -5264,7 +6229,9 @@ mod tests {
             let token = engine.begin_future_update().unwrap();
             nav.try_send(NavAction::JumpToNextIntro).unwrap();
             engine.request_nav(NavAction::JumpToNextIntro);
-            for _ in 0..NAV_QUEUE_CAP { nav.try_send(NavAction::JumpToNextIntro).unwrap(); }
+            for _ in 0..NAV_QUEUE_CAP {
+                nav.try_send(NavAction::JumpToNextIntro).unwrap();
+            }
             engine.request_nav(NavAction::JumpToNextIntro);
             engine.render(&mut [0.0; 2]);
             assert_eq!(engine.current_index(), Some(1));
@@ -5295,7 +6262,11 @@ mod tests {
             let mut audio = [1.0; 8];
             assert_eq!(engine.render(&mut audio), 4);
             assert_eq!(audio, [0.0; 8]);
-            assert_eq!(engine.current_index(), None, "the old prepared track must not start under the fence");
+            assert_eq!(
+                engine.current_index(),
+                None,
+                "the old prepared track must not start under the fence"
+            );
             assert!(engine.poll_events().is_empty());
             if commit {
                 drop(engine.commit_future_update(token, future_replacement(vec![future_track(3)])));
@@ -5314,7 +6285,10 @@ mod tests {
     fn future_parked_source_is_not_consumed_before_commit_and_nav_sender_survives() {
         struct Empty(Arc<AtomicUsize>);
         impl TrackSource for Empty {
-            fn next(&mut self) -> Option<(usize, PathBuf)> { self.0.fetch_add(1, Ordering::SeqCst); None }
+            fn next(&mut self) -> Option<(usize, PathBuf)> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                None
+            }
         }
         let calls = Arc::new(AtomicUsize::new(0));
         let replacement = PreparedSourceReplacement::new(Box::new(Empty(calls.clone()))).unwrap();
@@ -5326,7 +6300,9 @@ mod tests {
         drop(engine.commit_future_update(token, replacement));
         for _ in 0..200 {
             engine.drain_loader();
-            if engine.loader_exhausted { break; }
+            if engine.loader_exhausted {
+                break;
+            }
             thread::sleep(Duration::from_millis(2));
         }
         assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -5360,7 +6336,10 @@ mod tests {
         };
         let mut engine = Engine::from_prepared(
             options,
-            vec![phase_test_track(0, 8, 16), phase_test_track(1, intro_bars, 16)],
+            vec![
+                phase_test_track(0, 8, 16),
+                phase_test_track(1, intro_bars, 16),
+            ],
         )
         .expect("prepared phase engine");
         engine.set_realtime(realtime);
@@ -5370,13 +6349,26 @@ mod tests {
         engine
     }
 
-    fn upgrade_test_track(path: &str, frames: usize, sample: f32, gain: f32, preview: bool) -> PreparedTrack {
+    fn upgrade_test_track(
+        path: &str,
+        frames: usize,
+        sample: f32,
+        gain: f32,
+        preview: bool,
+    ) -> PreparedTrack {
         PreparedTrack {
-            path: PathBuf::from(path), playlist_index: 0,
-            samples: Arc::new(Pcm::from(vec![sample; frames * 2])), frames: frames as u64,
-            first_downbeat_out: 0, outro_start_out: frames as u64,
-            outro_end_anchored_out: frames as u64, intro_bars: 0, outro_bars: 0,
-            gain_linear: gain, preview, head_only: false,
+            path: PathBuf::from(path),
+            playlist_index: 0,
+            samples: Arc::new(Pcm::from(vec![sample; frames * 2])),
+            frames: frames as u64,
+            first_downbeat_out: 0,
+            outro_start_out: frames as u64,
+            outro_end_anchored_out: frames as u64,
+            intro_bars: 0,
+            outro_bars: 0,
+            gain_linear: gain,
+            preview,
+            head_only: false,
         }
     }
 
@@ -5394,7 +6386,11 @@ mod tests {
             assert_eq!(fade_in_gain(span - 1, span), 1.0);
             let weights: Vec<_> = (0..span).map(|i| fade_in_gain(i, span)).collect();
             assert!(weights.windows(2).all(|pair| pair[0] <= pair[1]));
-            for &w in &[weights[0], weights[span as usize / 2], *weights.last().unwrap()] {
+            for &w in &[
+                weights[0],
+                weights[span as usize / 2],
+                *weights.last().unwrap(),
+            ] {
                 assert_eq!(w + (1.0 - w), 1.0);
             }
 
@@ -5412,16 +6408,26 @@ mod tests {
         let prev = upgrade_test_track("simple-prev.wav", 32, 0.25, 1.0, false);
         let active = upgrade_test_track("simple-active.wav", 32, -0.5, 1.0, false);
         engine.prev = Some(Deck {
-            track: prev, playhead: 0, highpass_enabled: true,
-            filter: StereoHighPass::new(sr, 300.0), upgrade_fade: None,
+            track: prev,
+            playhead: 0,
+            highpass_enabled: true,
+            filter: StereoHighPass::new(sr, 300.0),
+            upgrade_fade: None,
         });
         engine.active = Some(Deck {
-            track: active, playhead: 0, highpass_enabled: true,
-            filter: StereoHighPass::new(sr, 300.0), upgrade_fade: None,
+            track: active,
+            playhead: 0,
+            highpass_enabled: true,
+            filter: StereoHighPass::new(sr, 300.0),
+            upgrade_fade: None,
         });
         engine.transition = Some(ActiveTransition {
-            frames_into: 3, fade_in_end: 8, handoff_start: 0,
-            fade_out_start: 8, fade_out_end: 16, simple: true,
+            frames_into: 3,
+            fade_in_end: 8,
+            handoff_start: 0,
+            fade_out_start: 8,
+            fade_out_end: 16,
+            simple: true,
         });
 
         let (l, r) = engine.render_one_frame();
@@ -5435,10 +6441,8 @@ mod tests {
     fn realtime_final_failure_of_first_preview_does_not_release_its_active_permit() {
         let mut preview = upgrade_test_track("first-preview-permit.wav", 3, 0.25, 1.0, true);
         preview.playlist_index = 7;
-        let mut engine = Engine::from_prepared(
-            EngineOptions::default(),
-            vec![preview.clone()],
-        ).unwrap();
+        let mut engine =
+            Engine::from_prepared(EngineOptions::default(), vec![preview.clone()]).unwrap();
         engine.set_realtime(true);
 
         let (messages, receiver) = mpsc::sync_channel(1);
@@ -5448,17 +6452,20 @@ mod tests {
         engine.permit_tx = Some(permits);
 
         assert_eq!(engine.render(&mut [0.0; 2]), 1);
-        messages.send(LoaderMsg::Failed {
-            index: preview.playlist_index,
-            path: preview.path.clone(),
-            message: "final stretch failed".into(),
-            attempt: FailedAttempt::AfterPreview(vec![Arc::downgrade(&preview.samples)]),
-        })
+        messages
+            .send(LoaderMsg::Failed {
+                index: preview.playlist_index,
+                path: preview.path.clone(),
+                message: "final stretch failed".into(),
+                attempt: FailedAttempt::AfterPreview(vec![Arc::downgrade(&preview.samples)]),
+            })
             .unwrap();
         assert_eq!(engine.render(&mut [0.0; 2]), 1);
 
-        assert!(permit_receiver.try_recv().is_err(),
-            "the failed full stretch shares the active preview permit");
+        assert!(
+            permit_receiver.try_recv().is_err(),
+            "the failed full stretch shares the active preview permit"
+        );
         assert!(engine.poll_events().iter().any(|event| matches!(
             event,
             EngineEvent::TrackFailed { index, path, .. }
@@ -5472,10 +6479,8 @@ mod tests {
         preview.playlist_index = 7;
         let mut future = upgrade_test_track("later-ready.wav", 8, 0.5, 1.0, false);
         future.playlist_index = 8;
-        let mut engine = Engine::from_prepared(
-            EngineOptions::default(),
-            vec![preview.clone()],
-        ).unwrap();
+        let mut engine =
+            Engine::from_prepared(EngineOptions::default(), vec![preview.clone()]).unwrap();
         engine.set_realtime(true);
 
         let (messages, receiver) = mpsc::sync_channel(1);
@@ -5485,30 +6490,40 @@ mod tests {
         let mut first = [0.0; 2];
         assert_eq!(engine.render(&mut first), 1);
         assert_eq!(first, [0.25; 2]);
-        messages.send(LoaderMsg::Failed {
-            index: preview.playlist_index,
-            path: preview.path.clone(),
-            message: "final stretch failed".into(),
-            attempt: FailedAttempt::AfterPreview(vec![Arc::downgrade(&preview.samples)]),
-        })
+        messages
+            .send(LoaderMsg::Failed {
+                index: preview.playlist_index,
+                path: preview.path.clone(),
+                message: "final stretch failed".into(),
+                attempt: FailedAttempt::AfterPreview(vec![Arc::downgrade(&preview.samples)]),
+            })
             .unwrap();
 
         let mut middle = [0.0; 2];
         assert_eq!(engine.render(&mut middle), 1);
         assert_eq!(middle, [0.25; 2]);
-        messages.send(LoaderMsg::Ready(future.clone(), None)).unwrap();
+        messages
+            .send(LoaderMsg::Ready(future.clone(), None))
+            .unwrap();
 
         let mut tail = [0.0; 2];
         assert_eq!(engine.render(&mut tail), 1);
-        assert_eq!(tail, [0.25; 2],
-            "the admitted preview remains audible through EOF");
+        assert_eq!(
+            tail, [0.25; 2],
+            "the admitted preview remains audible through EOF"
+        );
 
         let mut after_preview = [0.0; 2];
         assert_eq!(engine.render(&mut after_preview), 1);
-        assert_eq!(after_preview, [0.5; 2],
-            "preview EOF advances to the later Ready without waiting for a disconnected loader");
+        assert_eq!(
+            after_preview, [0.5; 2],
+            "preview EOF advances to the later Ready without waiting for a disconnected loader"
+        );
         assert_eq!(engine.current_index(), Some(future.playlist_index));
-        assert!(!engine.loader_exhausted, "the later Ready leaves the loader connection live");
+        assert!(
+            !engine.loader_exhausted,
+            "the later Ready leaves the loader connection live"
+        );
         let events = engine.poll_events();
         assert!(events.iter().any(|event| matches!(
             event,
@@ -5533,23 +6548,28 @@ mod tests {
         let (permits, permit_receiver) = mpsc::sync_channel(2);
         engine.permit_tx = Some(permits);
 
-        messages.send(LoaderMsg::Ready(preview.clone(), None)).unwrap();
+        messages
+            .send(LoaderMsg::Ready(preview.clone(), None))
+            .unwrap();
         engine.poll_events();
         assert_eq!(engine.ready_ahead(), 1);
         assert_eq!(engine.revoke_next(), Some(preview.path.clone()));
 
-        messages.send(LoaderMsg::Failed {
-            index: preview.playlist_index,
-            path: preview.path.clone(),
-            message: "final stretch failed".into(),
-            attempt: FailedAttempt::AfterPreview(vec![Arc::downgrade(&preview.samples)]),
-        })
+        messages
+            .send(LoaderMsg::Failed {
+                index: preview.playlist_index,
+                path: preview.path.clone(),
+                message: "final stretch failed".into(),
+                attempt: FailedAttempt::AfterPreview(vec![Arc::downgrade(&preview.samples)]),
+            })
             .unwrap();
         engine.poll_events();
 
         assert_eq!(permit_receiver.try_recv(), Ok(()));
-        assert!(permit_receiver.try_recv().is_err(),
-            "revoke_next already returned the preview attempt permit");
+        assert!(
+            permit_receiver.try_recv().is_err(),
+            "revoke_next already returned the preview attempt permit"
+        );
     }
 
     #[test]
@@ -5560,43 +6580,74 @@ mod tests {
         first_full.playlist_index = 7;
         let mut duplicate_full = upgrade_test_track("duplicate-upgrade.wav", 32, 0.75, 1.0, false);
         duplicate_full.playlist_index = 7;
-        let mut engine = Engine::from_prepared(EngineOptions::default(), vec![preview.clone()]).unwrap();
+        let mut engine =
+            Engine::from_prepared(EngineOptions::default(), vec![preview.clone()]).unwrap();
         let (messages, receiver) = mpsc::sync_channel(1);
         engine.loader_rx = receiver;
-        messages.send(LoaderMsg::Upgrade(first_full.clone(), None)).unwrap();
+        messages
+            .send(LoaderMsg::Upgrade(first_full.clone(), None))
+            .unwrap();
         engine.drain_loader();
 
         let first_samples = engine.active.as_ref().unwrap().track.samples.clone();
-        let first_fade_samples = engine.active.as_ref().unwrap().upgrade_fade
-            .as_ref().expect("first upgrade creates a fade").track.samples.clone();
+        let first_fade_samples = engine
+            .active
+            .as_ref()
+            .unwrap()
+            .upgrade_fade
+            .as_ref()
+            .expect("first upgrade creates a fade")
+            .track
+            .samples
+            .clone();
         assert!(Arc::ptr_eq(&first_samples, &first_full.samples));
         assert!(Arc::ptr_eq(&first_fade_samples, &preview.samples));
 
-        messages.send(LoaderMsg::Upgrade(duplicate_full.clone(), None)).unwrap();
+        messages
+            .send(LoaderMsg::Upgrade(duplicate_full.clone(), None))
+            .unwrap();
         engine.drain_loader();
         let active = engine.active.as_ref().unwrap();
-        assert!(Arc::ptr_eq(&active.track.samples, &first_full.samples),
-            "a duplicate full upgrade must not replace the adopted PCM");
-        assert!(Arc::ptr_eq(
-            &active.upgrade_fade.as_ref().expect("first fade remains active").track.samples,
-            &preview.samples,
-        ), "a duplicate full upgrade must not replace the retained preview fade");
+        assert!(
+            Arc::ptr_eq(&active.track.samples, &first_full.samples),
+            "a duplicate full upgrade must not replace the adopted PCM"
+        );
+        assert!(
+            Arc::ptr_eq(
+                &active
+                    .upgrade_fade
+                    .as_ref()
+                    .expect("first fade remains active")
+                    .track
+                    .samples,
+                &preview.samples,
+            ),
+            "a duplicate full upgrade must not replace the retained preview fade"
+        );
     }
 
     #[test]
     fn upgrade_rejects_head_only_and_preview_payloads() {
         // Head-only target; a preview no longer than the target; a longer but head-only payload.
-        for (head_only, incoming_preview, incoming_frames, incoming_head_only) in
-            [(true, false, 32, false), (false, true, 32, false), (false, true, 64, true)]
-        {
+        for (head_only, incoming_preview, incoming_frames, incoming_head_only) in [
+            (true, false, 32, false),
+            (false, true, 32, false),
+            (false, true, 64, true),
+        ] {
             let mut preview = upgrade_test_track("guarded-upgrade.wav", 32, 0.25, 1.0, true);
             preview.playlist_index = 7;
             preview.head_only = head_only;
-            let mut incoming =
-                upgrade_test_track("guarded-upgrade.wav", incoming_frames, 0.5, 1.0, incoming_preview);
+            let mut incoming = upgrade_test_track(
+                "guarded-upgrade.wav",
+                incoming_frames,
+                0.5,
+                1.0,
+                incoming_preview,
+            );
             incoming.playlist_index = 7;
             incoming.head_only = incoming_head_only;
-            let mut engine = Engine::from_prepared(EngineOptions::default(), vec![preview.clone()]).unwrap();
+            let mut engine =
+                Engine::from_prepared(EngineOptions::default(), vec![preview.clone()]).unwrap();
             let (messages, receiver) = mpsc::sync_channel(1);
             engine.loader_rx = receiver;
             messages.send(LoaderMsg::Upgrade(incoming, None)).unwrap();
@@ -5624,7 +6675,8 @@ mod tests {
         ] {
             let mut preview = upgrade_test_track("same-path.wav", 32, 0.25, 1.0, true);
             preview.playlist_index = 7;
-            let mut engine = Engine::from_prepared(EngineOptions::default(), vec![preview.clone()]).unwrap();
+            let mut engine =
+                Engine::from_prepared(EngineOptions::default(), vec![preview.clone()]).unwrap();
             let (messages, receiver) = mpsc::sync_channel(1);
             engine.loader_rx = receiver;
             messages.send(LoaderMsg::Upgrade(incoming, None)).unwrap();
@@ -5642,25 +6694,29 @@ mod tests {
         preview.playlist_index = 7;
         let mut late_full = upgrade_test_track("failed-upgrade.wav", 32, 0.5, 1.0, false);
         late_full.playlist_index = 7;
-        let mut engine = Engine::from_prepared(EngineOptions::default(), vec![preview.clone()]).unwrap();
+        let mut engine =
+            Engine::from_prepared(EngineOptions::default(), vec![preview.clone()]).unwrap();
         let (messages, receiver) = mpsc::sync_channel(1);
         engine.loader_rx = receiver;
         engine.loader_exhausted = false;
 
-        messages.send(LoaderMsg::Failed {
-            index: preview.playlist_index,
-            path: preview.path.clone(),
-            message: "final stretch failed".into(),
-            attempt: FailedAttempt::AfterPreview(vec![Arc::downgrade(&preview.samples)]),
-        })
+        messages
+            .send(LoaderMsg::Failed {
+                index: preview.playlist_index,
+                path: preview.path.clone(),
+                message: "final stretch failed".into(),
+                attempt: FailedAttempt::AfterPreview(vec![Arc::downgrade(&preview.samples)]),
+            })
             .unwrap();
         engine.drain_loader();
         messages.send(LoaderMsg::Upgrade(late_full, None)).unwrap();
         engine.drain_loader();
 
         let active = engine.active.as_ref().unwrap();
-        assert!(Arc::ptr_eq(&active.track.samples, &preview.samples),
-            "a final failure makes its preview terminal for later Upgrade messages");
+        assert!(
+            Arc::ptr_eq(&active.track.samples, &preview.samples),
+            "a final failure makes its preview terminal for later Upgrade messages"
+        );
         assert!(active.upgrade_fade.is_none());
     }
 
@@ -5674,14 +6730,17 @@ mod tests {
         engine.loader_rx = receiver;
         engine.loader_exhausted = false;
 
-        messages.send(LoaderMsg::Ready(preview.clone(), None)).unwrap();
+        messages
+            .send(LoaderMsg::Ready(preview.clone(), None))
+            .unwrap();
         engine.drain_loader();
-        messages.send(LoaderMsg::Failed {
-            index: preview.playlist_index,
-            path: preview.path.clone(),
-            message: "final stretch failed".into(),
-            attempt: FailedAttempt::AfterPreview(vec![Arc::downgrade(&preview.samples)]),
-        })
+        messages
+            .send(LoaderMsg::Failed {
+                index: preview.playlist_index,
+                path: preview.path.clone(),
+                message: "final stretch failed".into(),
+                attempt: FailedAttempt::AfterPreview(vec![Arc::downgrade(&preview.samples)]),
+            })
             .unwrap();
         engine.drain_loader();
 
@@ -5696,7 +6755,11 @@ mod tests {
         assert!(!engine.is_finished());
         assert!(engine.active.is_none());
         assert!(Arc::ptr_eq(
-            &engine.last_track.as_ref().expect("terminal history").samples,
+            &engine
+                .last_track
+                .as_ref()
+                .expect("terminal history")
+                .samples,
             &preview.samples,
         ));
     }
@@ -5705,7 +6768,8 @@ mod tests {
     fn terminal_preview_eof_keeps_live_loader_render_contract_until_later_ready() {
         for realtime in [false, true] {
             for initial_frames in [2usize, 4] {
-                let mut preview = upgrade_test_track("terminal-gap-preview.wav", 2, 0.25, 1.0, true);
+                let mut preview =
+                    upgrade_test_track("terminal-gap-preview.wav", 2, 0.25, 1.0, true);
                 preview.playlist_index = 7;
                 let mut later = upgrade_test_track("terminal-gap-later.wav", 8, 0.5, 1.0, false);
                 later.playlist_index = 8;
@@ -5715,13 +6779,18 @@ mod tests {
                 engine.loader_rx = receiver;
                 engine.loader_exhausted = false;
 
-                messages.send(LoaderMsg::Ready(preview.clone(), None)).unwrap();
-                messages.send(LoaderMsg::Failed {
-                    index: preview.playlist_index,
-                    path: preview.path.clone(),
-                    message: "final stretch failed".into(),
-                    attempt: FailedAttempt::AfterPreview(vec![Arc::downgrade(&preview.samples)]),
-                })
+                messages
+                    .send(LoaderMsg::Ready(preview.clone(), None))
+                    .unwrap();
+                messages
+                    .send(LoaderMsg::Failed {
+                        index: preview.playlist_index,
+                        path: preview.path.clone(),
+                        message: "final stretch failed".into(),
+                        attempt: FailedAttempt::AfterPreview(vec![Arc::downgrade(
+                            &preview.samples,
+                        )]),
+                    })
                     .unwrap();
                 assert!(engine.poll_events().iter().any(|event| matches!(
                     event,
@@ -5735,7 +6804,10 @@ mod tests {
                 assert_eq!(&initial[..4], &[0.25; 4]);
                 assert!(initial[4..].iter().all(|sample| *sample == 0.0));
                 assert!(!engine.is_finished());
-                assert_eq!(engine.render_frame(), before_initial_frame + initial_frames as u64);
+                assert_eq!(
+                    engine.render_frame(),
+                    before_initial_frame + initial_frames as u64
+                );
 
                 let before_gap_frame = engine.render_frame();
                 let mut gap = [1.0; 4];
@@ -5748,7 +6820,9 @@ mod tests {
                 assert!(!engine.is_finished());
                 assert_eq!(engine.render_frame(), before_gap_frame + 2);
 
-                messages.send(LoaderMsg::Ready(later.clone(), None)).unwrap();
+                messages
+                    .send(LoaderMsg::Ready(later.clone(), None))
+                    .unwrap();
                 let mut resumed = [0.0; 4];
                 assert_eq!(engine.render(&mut resumed), 2);
                 assert_eq!(engine.current_index(), Some(later.playlist_index));
@@ -5776,14 +6850,17 @@ mod tests {
         engine.loader_rx = receiver;
         engine.loader_exhausted = false;
 
-        messages.send(LoaderMsg::Ready(preview.clone(), None)).unwrap();
+        messages
+            .send(LoaderMsg::Ready(preview.clone(), None))
+            .unwrap();
         engine.drain_loader();
-        messages.send(LoaderMsg::Failed {
-            index: preview.playlist_index,
-            path: preview.path.clone(),
-            message: "final stretch failed".into(),
-            attempt: FailedAttempt::AfterPreview(vec![Arc::downgrade(&preview.samples)]),
-        })
+        messages
+            .send(LoaderMsg::Failed {
+                index: preview.playlist_index,
+                path: preview.path.clone(),
+                message: "final stretch failed".into(),
+                attempt: FailedAttempt::AfterPreview(vec![Arc::downgrade(&preview.samples)]),
+            })
             .unwrap();
         engine.drain_loader();
         let queued = engine.take_next().expect("queued preview");
@@ -5793,7 +6870,9 @@ mod tests {
         assert!(!engine.is_finished());
         assert!(engine.active.is_none());
 
-        let token = engine.begin_future_update().expect("terminal preview no longer blocks source commit");
+        let token = engine
+            .begin_future_update()
+            .expect("terminal preview no longer blocks source commit");
         drop(engine.commit_future_update(token, future_replacement(vec![future_track(9)])));
         wait_future(&mut engine);
         assert_eq!(engine.render(&mut [0.0; 2]), 1);
@@ -5811,28 +6890,31 @@ mod tests {
     fn ordinary_same_occurrence_failure_releases_its_own_permit_after_preview_terminal() {
         let mut preview = upgrade_test_track("reused-occurrence.wav", 8, 0.25, 1.0, true);
         preview.playlist_index = 7;
-        let mut engine = Engine::from_prepared(EngineOptions::default(), vec![preview.clone()]).unwrap();
+        let mut engine =
+            Engine::from_prepared(EngineOptions::default(), vec![preview.clone()]).unwrap();
         let (messages, receiver) = mpsc::sync_channel(2);
         engine.loader_rx = receiver;
         let (permits, permit_receiver) = mpsc::sync_channel(1);
         engine.permit_tx = Some(permits);
 
-        messages.send(LoaderMsg::Failed {
-            index: preview.playlist_index,
-            path: preview.path.clone(),
-            message: "final stretch failed".into(),
-            attempt: FailedAttempt::AfterPreview(vec![Arc::downgrade(&preview.samples)]),
-        })
+        messages
+            .send(LoaderMsg::Failed {
+                index: preview.playlist_index,
+                path: preview.path.clone(),
+                message: "final stretch failed".into(),
+                attempt: FailedAttempt::AfterPreview(vec![Arc::downgrade(&preview.samples)]),
+            })
             .unwrap();
         engine.drain_loader();
         assert!(permit_receiver.try_recv().is_err());
 
-        messages.send(LoaderMsg::Failed {
-            index: preview.playlist_index,
-            path: preview.path.clone(),
-            message: "later ordinary prepare failed".into(),
-            attempt: FailedAttempt::BeforeReady,
-        })
+        messages
+            .send(LoaderMsg::Failed {
+                index: preview.playlist_index,
+                path: preview.path.clone(),
+                message: "later ordinary prepare failed".into(),
+                attempt: FailedAttempt::BeforeReady,
+            })
             .unwrap();
         engine.drain_loader();
         assert_eq!(permit_receiver.try_recv(), Ok(()));
@@ -5867,7 +6949,11 @@ mod tests {
 
         let mut seen = Vec::new();
         for _ in 0..64 {
-            if !engine.active.as_ref().is_some_and(|deck| deck.track.playlist_index == 0 && deck.playhead + 128 < 3_000) {
+            if !engine
+                .active
+                .as_ref()
+                .is_some_and(|deck| deck.track.playlist_index == 0 && deck.playhead + 128 < 3_000)
+            {
                 break;
             }
             let before = engine.active.as_ref().map_or(0, |deck| deck.playhead);
@@ -5878,8 +6964,13 @@ mod tests {
                     "transition started after playhead {before}, before the outro at 3000: {seen:?}");
             }
         }
-        assert!(engine.active.as_ref().is_some_and(|deck| deck.playhead + 128 >= 3_000),
-            "the full track played up to its outro");
+        assert!(
+            engine
+                .active
+                .as_ref()
+                .is_some_and(|deck| deck.playhead + 128 >= 3_000),
+            "the full track played up to its outro"
+        );
     }
 
     #[test]
@@ -5892,18 +6983,36 @@ mod tests {
         let prepare_per_frame = FIRST_LIVE_BRIDGE_TIME_MARGIN * 1.0 / head as f64;
         let output_per_frame = 18.18 / head as f64;
         assert!(bridge > head && bridge < total);
-        assert!(output_per_frame * bridge as f64 >= prepare_per_frame * (bridge + total) as f64,
-            "the bridge lasts while it and the full track prepare at the margin rate");
-        assert!(output_per_frame * ((bridge - 1) as f64) < prepare_per_frame * (bridge - 1 + total) as f64,
-            "the bridge is no longer than that");
+        assert!(
+            output_per_frame * bridge as f64 >= prepare_per_frame * (bridge + total) as f64,
+            "the bridge lasts while it and the full track prepare at the margin rate"
+        );
+        assert!(
+            output_per_frame * ((bridge - 1) as f64)
+                < prepare_per_frame * (bridge - 1 + total) as f64,
+            "the bridge is no longer than that"
+        );
 
-        assert_eq!(first_live_bridge_frames(head, total, 18.18, 0.02), None,
-            "a desktop-speed preparation finishes within the first preview");
-        assert_eq!(first_live_bridge_frames(head, head, 18.18, 1.0), None, "no preview, no bridge");
-        assert_eq!(first_live_bridge_frames(head, total, 18.18, 10.0), None,
-            "preparation slower than playback cannot be bridged");
-        assert_eq!(first_live_bridge_frames(head, head + 10, 18.18, 9.0), None,
-            "a bridge as long as the track is the full track");
+        assert_eq!(
+            first_live_bridge_frames(head, total, 18.18, 0.02),
+            None,
+            "a desktop-speed preparation finishes within the first preview"
+        );
+        assert_eq!(
+            first_live_bridge_frames(head, head, 18.18, 1.0),
+            None,
+            "no preview, no bridge"
+        );
+        assert_eq!(
+            first_live_bridge_frames(head, total, 18.18, 10.0),
+            None,
+            "preparation slower than playback cannot be bridged"
+        );
+        assert_eq!(
+            first_live_bridge_frames(head, head + 10, 18.18, 9.0),
+            None,
+            "a bridge as long as the track is the full track"
+        );
         assert_eq!(first_live_bridge_frames(head, total, f64::NAN, 1.0), None);
     }
 
@@ -5915,27 +7024,47 @@ mod tests {
         bridge.playlist_index = 7;
         let mut full = upgrade_test_track("bridged.wav", 128, 0.75, 1.0, false);
         full.playlist_index = 7;
-        let mut engine = Engine::from_prepared(EngineOptions::default(), vec![preview.clone()]).unwrap();
+        let mut engine =
+            Engine::from_prepared(EngineOptions::default(), vec![preview.clone()]).unwrap();
         let (messages, receiver) = mpsc::sync_channel(4);
         engine.loader_rx = receiver;
 
-        messages.send(LoaderMsg::Upgrade(bridge.clone(), None)).unwrap();
-        messages.send(LoaderMsg::Upgrade(preview.clone(), None)).unwrap();
+        messages
+            .send(LoaderMsg::Upgrade(bridge.clone(), None))
+            .unwrap();
+        messages
+            .send(LoaderMsg::Upgrade(preview.clone(), None))
+            .unwrap();
         engine.drain_loader();
         let active = engine.active.as_ref().unwrap();
-        assert!(Arc::ptr_eq(&active.track.samples, &bridge.samples),
-            "a longer preview of the same occurrence is adopted; a shorter one is not");
-        assert!(Arc::ptr_eq(&active.upgrade_fade.as_ref().expect("bridge fades in").track.samples,
-            &preview.samples));
+        assert!(
+            Arc::ptr_eq(&active.track.samples, &bridge.samples),
+            "a longer preview of the same occurrence is adopted; a shorter one is not"
+        );
+        assert!(Arc::ptr_eq(
+            &active
+                .upgrade_fade
+                .as_ref()
+                .expect("bridge fades in")
+                .track
+                .samples,
+            &preview.samples
+        ));
         assert!(active.track.awaits_upgrade());
         assert!(!engine.is_first_live_full_ready());
 
-        messages.send(LoaderMsg::Upgrade(full.clone(), None)).unwrap();
-        messages.send(LoaderMsg::Upgrade(bridge.clone(), None)).unwrap();
+        messages
+            .send(LoaderMsg::Upgrade(full.clone(), None))
+            .unwrap();
+        messages
+            .send(LoaderMsg::Upgrade(bridge.clone(), None))
+            .unwrap();
         engine.drain_loader();
         let active = engine.active.as_ref().unwrap();
-        assert!(Arc::ptr_eq(&active.track.samples, &full.samples),
-            "the full track replaces the bridge, and a late bridge cannot replace it");
+        assert!(
+            Arc::ptr_eq(&active.track.samples, &full.samples),
+            "the full track replaces the bridge, and a late bridge cannot replace it"
+        );
         assert!(engine.is_first_live_full_ready());
         assert_eq!(engine.render_diagnostics().preview_upgrades, 2);
     }
@@ -5946,28 +7075,39 @@ mod tests {
         preview.playlist_index = 7;
         let mut bridge = upgrade_test_track("bridge-failure.wav", 64, 0.5, 1.0, true);
         bridge.playlist_index = 7;
-        let mut engine = Engine::from_prepared(EngineOptions::default(), vec![preview.clone()]).unwrap();
+        let mut engine =
+            Engine::from_prepared(EngineOptions::default(), vec![preview.clone()]).unwrap();
         engine.set_realtime(true);
         let (messages, receiver) = mpsc::sync_channel(4);
         engine.loader_rx = receiver;
         engine.loader_exhausted = false;
-        messages.send(LoaderMsg::Upgrade(bridge.clone(), None)).unwrap();
-        messages.send(LoaderMsg::Failed {
-            index: 7,
-            path: bridge.path.clone(),
-            message: "full stretch failed".into(),
-            attempt: FailedAttempt::AfterPreview(vec![
-                Arc::downgrade(&preview.samples),
-                Arc::downgrade(&bridge.samples),
-            ]),
-        }).unwrap();
+        messages
+            .send(LoaderMsg::Upgrade(bridge.clone(), None))
+            .unwrap();
+        messages
+            .send(LoaderMsg::Failed {
+                index: 7,
+                path: bridge.path.clone(),
+                message: "full stretch failed".into(),
+                attempt: FailedAttempt::AfterPreview(vec![
+                    Arc::downgrade(&preview.samples),
+                    Arc::downgrade(&bridge.samples),
+                ]),
+            })
+            .unwrap();
         engine.drain_loader();
         assert!(engine.target_failed(&engine.active.as_ref().unwrap().track.samples));
 
         let mut buffer = vec![0.0; 256];
         engine.render(&mut buffer);
-        assert!(engine.active.is_none(), "the failed bridge ends at EOF instead of waiting");
-        assert!(buffer[..64 * 2].iter().any(|s| *s != 0.0), "the bridge itself still plays");
+        assert!(
+            engine.active.is_none(),
+            "the failed bridge ends at EOF instead of waiting"
+        );
+        assert!(
+            buffer[..64 * 2].iter().any(|s| *s != 0.0),
+            "the bridge itself still plays"
+        );
     }
 
     #[test]
@@ -5985,7 +7125,11 @@ mod tests {
         assert_eq!(waiting, [0.0; 6]);
         assert_eq!(engine.render_diagnostics().preview_wait_frames, 3);
 
-        tx.send(LoaderMsg::Upgrade(upgrade_test_track("preview.wav", 600, 0.5, 1.0, false), None)).unwrap();
+        tx.send(LoaderMsg::Upgrade(
+            upgrade_test_track("preview.wav", 600, 0.5, 1.0, false),
+            None,
+        ))
+        .unwrap();
         let mut resumed = [0.0; 1024];
         assert_eq!(engine.render(&mut resumed), 512);
         assert_eq!(engine.render_diagnostics().preview_wait_frames, 3);
@@ -6002,17 +7146,20 @@ mod tests {
         let mut full = upgrade_test_track("same.wav", 20, 0.5, 1.0, false);
         full.playlist_index = 7;
         engine.apply_upgrade(full.clone(), None);
-        assert_eq!(engine.render_diagnostics(), RenderDiagnostics {
-            preview_wait_frames: 0,
-            preview_upgrades: 1,
-            last_preview_upgrade: Some(PreviewUpgrade {
-                playlist_index: 7,
-                playhead: 3,
-                preview_frames: 8,
-                render_frame: 0,
-                evidence: None,
-            }),
-        });
+        assert_eq!(
+            engine.render_diagnostics(),
+            RenderDiagnostics {
+                preview_wait_frames: 0,
+                preview_upgrades: 1,
+                last_preview_upgrade: Some(PreviewUpgrade {
+                    playlist_index: 7,
+                    playhead: 3,
+                    preview_frames: 8,
+                    render_frame: 0,
+                    evidence: None,
+                }),
+            }
+        );
 
         engine.apply_upgrade(full.clone(), None);
         let mut wrong_occurrence = full.clone();
@@ -6031,27 +7178,57 @@ mod tests {
 
     fn replay_stage(preview: PreparedTrack, full: Option<PreparedTrack>) -> PreparedFirstLive {
         let snapshot = FirstLivePreparation {
-            intro_bpm_bits: 180.0f64.to_bits().to_le_bytes(), first_downbeat: 0,
-            outro_start: 1, intro_bars: 1, outro_bars: 1,
+            intro_bpm_bits: 180.0f64.to_bits().to_le_bytes(),
+            first_downbeat: 0,
+            outro_start: 1,
+            intro_bars: 1,
+            outro_bars: 1,
             gain_db_bits: 0.0f64.to_bits().to_le_bytes(),
         };
-        let recipe = Arc::new(FirstLiveReplayRecipe { occurrence_index: preview.playlist_index,
-            decoded_input_sha256: [3; 32], input_sample_rate: 48_000, input_frames: 64,
-            preview: snapshot.clone(), full: snapshot, has_preview: full.is_some(), preview_used_provisional: true });
-        let evidence = FirstLiveReplayEvidence { playlist_index: preview.playlist_index,
-            build_revision: [0; 20], decoded_input_sha256: [3; 32], preview_prepared_sha256: hash_track(&preview),
-            full_prepared_sha256: full.as_ref().map_or_else(|| hash_track(&preview), hash_track),
-            preparation_sha256: hash_recipe(&recipe), preview_used_provisional: true };
-        PreparedFirstLive { initial: preview, full, evidence, recipe }
+        let recipe = Arc::new(FirstLiveReplayRecipe {
+            occurrence_index: preview.playlist_index,
+            decoded_input_sha256: [3; 32],
+            input_sample_rate: 48_000,
+            input_frames: 64,
+            preview: snapshot.clone(),
+            full: snapshot,
+            has_preview: full.is_some(),
+            preview_used_provisional: true,
+        });
+        let evidence = FirstLiveReplayEvidence {
+            playlist_index: preview.playlist_index,
+            build_revision: [0; 20],
+            decoded_input_sha256: [3; 32],
+            preview_prepared_sha256: hash_track(&preview),
+            full_prepared_sha256: full
+                .as_ref()
+                .map_or_else(|| hash_track(&preview), hash_track),
+            preparation_sha256: hash_recipe(&recipe),
+            preview_used_provisional: true,
+        };
+        PreparedFirstLive {
+            initial: preview,
+            full,
+            evidence,
+            recipe,
+        }
     }
 
     #[test]
     fn first_live_replay_defers_ready_event_and_adopts_at_exact_engine_frame() {
         let preview = upgrade_test_track("replay.wav", 2, 0.25, 1.0, true);
         let full = upgrade_test_track("replay.wav", 64, 0.5, 1.0, false);
-        let mut engine = Engine::from_prepared_first_live(EngineOptions::default(), replay_stage(preview, Some(full)), vec![],
-            FirstLiveReplaySchedule { ready_at_render_frame: 3, upgrade_at_render_frame: Some(7),
-                upgrade_adoption: Some(FirstLiveReplayUpgradeAdoption::Active) }).unwrap();
+        let mut engine = Engine::from_prepared_first_live(
+            EngineOptions::default(),
+            replay_stage(preview, Some(full)),
+            vec![],
+            FirstLiveReplaySchedule {
+                ready_at_render_frame: 3,
+                upgrade_at_render_frame: Some(7),
+                upgrade_adoption: Some(FirstLiveReplayUpgradeAdoption::Active),
+            },
+        )
+        .unwrap();
         let mut before_ready = [1.0; 12];
         assert_eq!(engine.render(&mut before_ready[..4]), 2);
         assert_eq!(before_ready[..4], [0.0; 4]);
@@ -6061,20 +7238,38 @@ mod tests {
         let mut after_ready = [0.0; 10];
         assert_eq!(engine.render(&mut after_ready), 5);
         assert_eq!(engine.render_frame(), 8);
-        let upgrade = engine.render_diagnostics().last_preview_upgrade.expect("upgrade");
+        let upgrade = engine
+            .render_diagnostics()
+            .last_preview_upgrade
+            .expect("upgrade");
         assert_eq!(upgrade.render_frame, 7);
         assert_eq!(upgrade.playhead, 2);
         assert!(upgrade.evidence.is_some());
-        assert_eq!(engine.first_live_replay_observation().map(|o| o.ready_at_render_frame), Some(3));
-        assert!(engine.poll_events().iter().any(|event| matches!(event, EngineEvent::TrackStarted { .. })));
+        assert_eq!(
+            engine
+                .first_live_replay_observation()
+                .map(|o| o.ready_at_render_frame),
+            Some(3)
+        );
+        assert!(engine
+            .poll_events()
+            .iter()
+            .any(|event| matches!(event, EngineEvent::TrackStarted { .. })));
     }
 
     #[test]
     fn first_live_replay_rejects_a_fake_upgrade_for_a_single_track() {
         let single = upgrade_test_track("single.wav", 32, 0.5, 1.0, false);
-        let error = match Engine::from_prepared_first_live(EngineOptions::default(), replay_stage(single, None), vec![],
-            FirstLiveReplaySchedule { ready_at_render_frame: 0, upgrade_at_render_frame: Some(0),
-                upgrade_adoption: Some(FirstLiveReplayUpgradeAdoption::Active) }) {
+        let error = match Engine::from_prepared_first_live(
+            EngineOptions::default(),
+            replay_stage(single, None),
+            vec![],
+            FirstLiveReplaySchedule {
+                ready_at_render_frame: 0,
+                upgrade_at_render_frame: Some(0),
+                upgrade_adoption: Some(FirstLiveReplayUpgradeAdoption::Active),
+            },
+        ) {
             Ok(_) => panic!("single first-live preparation accepted an upgrade"),
             Err(error) => error,
         };
@@ -6086,17 +7281,27 @@ mod tests {
         let preview = upgrade_test_track("queued.wav", 8, 0.25, 1.0, true);
         let full = upgrade_test_track("queued.wav", 32, 0.5, 1.0, false);
         let staged = replay_stage(preview, Some(full));
-        let PreparedFirstLive { initial, full, evidence, recipe } = staged;
+        let PreparedFirstLive {
+            initial,
+            full,
+            evidence,
+            recipe,
+        } = staged;
         let mut engine = Engine::from_prepared(EngineOptions::default(), vec![initial]).unwrap();
         let queued = engine.active.take().unwrap().track;
         engine.next_track = Some(queued);
         engine.first_live_ready_frame = None;
-        engine.apply_upgrade(full.unwrap(), Some(FirstLiveProvenance { evidence, recipe }));
+        engine.apply_upgrade(
+            full.unwrap(),
+            Some(FirstLiveProvenance { evidence, recipe }),
+        );
         assert_eq!(engine.render_diagnostics().preview_upgrades, 0);
         assert!(engine.render_diagnostics().last_preview_upgrade.is_none());
         let queued = engine.take_next().unwrap();
         engine.start_first(queued);
-        let observation = engine.first_live_replay_observation().expect("queued observation");
+        let observation = engine
+            .first_live_replay_observation()
+            .expect("queued observation");
         assert_eq!(observation.queued_upgrade_at_render_frame, Some(0));
         assert_eq!(observation.ready_at_render_frame, 0);
     }
@@ -6105,40 +7310,81 @@ mod tests {
     fn same_frame_queued_replay_uses_full_pcm_without_an_active_upgrade_fade() {
         let preview = upgrade_test_track("same-frame.wav", 8, 0.25, 1.0, true);
         let full = upgrade_test_track("same-frame.wav", 32, 0.5, 1.0, false);
-        let mut engine = Engine::from_prepared_first_live(EngineOptions::default(), replay_stage(preview, Some(full)), vec![],
-            FirstLiveReplaySchedule { ready_at_render_frame: 3, upgrade_at_render_frame: Some(3),
-                upgrade_adoption: Some(FirstLiveReplayUpgradeAdoption::Queued) }).unwrap();
+        let mut engine = Engine::from_prepared_first_live(
+            EngineOptions::default(),
+            replay_stage(preview, Some(full)),
+            vec![],
+            FirstLiveReplaySchedule {
+                ready_at_render_frame: 3,
+                upgrade_at_render_frame: Some(3),
+                upgrade_adoption: Some(FirstLiveReplayUpgradeAdoption::Queued),
+            },
+        )
+        .unwrap();
         assert_eq!(engine.render(&mut [0.0; 6]), 3);
         assert_eq!(engine.render_diagnostics().preview_upgrades, 0);
         assert!(engine.first_live_replay_observation().is_none());
         let mut output = [0.0; 2];
         assert_eq!(engine.render(&mut output), 1);
         assert_eq!(output, [0.5; 2]);
-        assert_eq!(engine.first_live_replay_observation().unwrap().queued_upgrade_at_render_frame, Some(3));
+        assert_eq!(
+            engine
+                .first_live_replay_observation()
+                .unwrap()
+                .queued_upgrade_at_render_frame,
+            Some(3)
+        );
     }
 
     #[test]
     fn scheduled_first_live_output_does_not_depend_on_chunks_crossing_readiness() {
-        fn replay(chunks: &[usize], adoption: FirstLiveReplayUpgradeAdoption, at: u64) -> (Vec<f32>, RenderDiagnostics) {
+        fn replay(
+            chunks: &[usize],
+            adoption: FirstLiveReplayUpgradeAdoption,
+            at: u64,
+        ) -> (Vec<f32>, RenderDiagnostics) {
             let preview = upgrade_test_track("chunks.wav", 2, 0.25, 1.0, true);
             let full = upgrade_test_track("chunks.wav", 128, 0.5, 1.0, false);
-            let mut engine = Engine::from_prepared_first_live(EngineOptions::default(), replay_stage(preview, Some(full)), vec![],
-                FirstLiveReplaySchedule { ready_at_render_frame: 3, upgrade_at_render_frame: Some(at),
-                    upgrade_adoption: Some(adoption) }).unwrap();
+            let mut engine = Engine::from_prepared_first_live(
+                EngineOptions::default(),
+                replay_stage(preview, Some(full)),
+                vec![],
+                FirstLiveReplaySchedule {
+                    ready_at_render_frame: 3,
+                    upgrade_at_render_frame: Some(at),
+                    upgrade_adoption: Some(adoption),
+                },
+            )
+            .unwrap();
             let mut output = Vec::new();
             for chunk in chunks.iter().cycle() {
                 let frames = (*chunk).min(32 - output.len() / 2);
                 let mut buffer = vec![9.0; frames * 2];
-                assert_eq!(engine.render(&mut buffer), frames, "unfinished replay must fill the callback");
+                assert_eq!(
+                    engine.render(&mut buffer),
+                    frames,
+                    "unfinished replay must fill the callback"
+                );
                 output.extend(buffer);
-                if output.len() == 64 { break; }
+                if output.len() == 64 {
+                    break;
+                }
             }
             assert_eq!(engine.render_frame(), 32);
-            assert_eq!(engine.first_live_replay_observation().unwrap().ready_at_render_frame, 3);
+            assert_eq!(
+                engine
+                    .first_live_replay_observation()
+                    .unwrap()
+                    .ready_at_render_frame,
+                3
+            );
             (output, engine.render_diagnostics())
         }
-        for (adoption, at) in [(FirstLiveReplayUpgradeAdoption::Active, 7),
-            (FirstLiveReplayUpgradeAdoption::Active, 3), (FirstLiveReplayUpgradeAdoption::Queued, 3)] {
+        for (adoption, at) in [
+            (FirstLiveReplayUpgradeAdoption::Active, 7),
+            (FirstLiveReplayUpgradeAdoption::Active, 3),
+            (FirstLiveReplayUpgradeAdoption::Queued, 3),
+        ] {
             let expected = replay(&[1], adoption, at);
             assert_eq!(replay(&[1024], adoption, at), expected);
             assert_eq!(replay(&[5, 7, 2, 11], adoption, at), expected);
@@ -6148,16 +7394,31 @@ mod tests {
                 assert_eq!(expected.1.preview_wait_frames, if at == 7 { 2 } else { 0 });
             }
         }
-        assert_eq!(replay(&[1024], FirstLiveReplayUpgradeAdoption::Queued, 3).0[6], 0.5);
-        assert_eq!(replay(&[1024], FirstLiveReplayUpgradeAdoption::Active, 3).0[6], 0.25);
+        assert_eq!(
+            replay(&[1024], FirstLiveReplayUpgradeAdoption::Queued, 3).0[6],
+            0.5
+        );
+        assert_eq!(
+            replay(&[1024], FirstLiveReplayUpgradeAdoption::Active, 3).0[6],
+            0.25
+        );
     }
 
     #[test]
     fn missing_first_live_upgrade_waits_without_blocking_and_stop_ends_it() {
         let preview = upgrade_test_track("missing.wav", 2, 0.25, 1.0, true);
         let full = upgrade_test_track("missing.wav", 32, 0.5, 1.0, false);
-        let mut engine = Engine::from_prepared_first_live(EngineOptions::default(), replay_stage(preview, Some(full)), vec![],
-            FirstLiveReplaySchedule { ready_at_render_frame: 0, upgrade_at_render_frame: None, upgrade_adoption: None }).unwrap();
+        let mut engine = Engine::from_prepared_first_live(
+            EngineOptions::default(),
+            replay_stage(preview, Some(full)),
+            vec![],
+            FirstLiveReplaySchedule {
+                ready_at_render_frame: 0,
+                upgrade_at_render_frame: None,
+                upgrade_adoption: None,
+            },
+        )
+        .unwrap();
         let mut output = [9.0; 20];
         assert_eq!(engine.render(&mut output), 10);
         assert_eq!(engine.render_diagnostics().preview_wait_frames, 8);
@@ -6172,9 +7433,17 @@ mod tests {
         for at in [2, 4] {
             let preview = upgrade_test_track("queue-order.wav", 2, 0.25, 1.0, true);
             let full = upgrade_test_track("queue-order.wav", 32, 0.5, 1.0, false);
-            assert!(Engine::from_prepared_first_live(EngineOptions::default(), replay_stage(preview, Some(full)), vec![],
-                FirstLiveReplaySchedule { ready_at_render_frame: 3, upgrade_at_render_frame: Some(at),
-                    upgrade_adoption: Some(FirstLiveReplayUpgradeAdoption::Queued) }).is_err());
+            assert!(Engine::from_prepared_first_live(
+                EngineOptions::default(),
+                replay_stage(preview, Some(full)),
+                vec![],
+                FirstLiveReplaySchedule {
+                    ready_at_render_frame: 3,
+                    upgrade_at_render_frame: Some(at),
+                    upgrade_adoption: Some(FirstLiveReplayUpgradeAdoption::Queued)
+                }
+            )
+            .is_err());
         }
     }
 
@@ -6188,12 +7457,18 @@ mod tests {
         recipe.full.gain_db_bits = (-0.003_762_913_499_987_125f64).to_bits().to_le_bytes();
         let json = serde_json::to_vec(&*staged.recipe).unwrap();
         let imported = FirstLiveReplayRecipe::from_recorded_json(&json).unwrap();
-        assert_eq!(imported.preview.intro_bpm_bits, staged.recipe.preview.intro_bpm_bits);
+        assert_eq!(
+            imported.preview.intro_bpm_bits,
+            staged.recipe.preview.intro_bpm_bits
+        );
         assert_eq!(imported.full.gain_db_bits, staged.recipe.full.gain_db_bits);
 
         let mut value: serde_json::Value = serde_json::from_slice(&json).unwrap();
         value["preview"]["intro_bpm_bits"] = serde_json::json!([0, 0, 0, 0, 0, 0, 248, 127]);
-        assert!(FirstLiveReplayRecipe::from_recorded_json(&serde_json::to_vec(&value).unwrap()).is_err());
+        assert!(
+            FirstLiveReplayRecipe::from_recorded_json(&serde_json::to_vec(&value).unwrap())
+                .is_err()
+        );
     }
 
     #[test]
@@ -6201,9 +7476,15 @@ mod tests {
         let preview = upgrade_test_track("unknown.wav", 2, 0.25, 1.0, true);
         let full = upgrade_test_track("unknown.wav", 32, 0.5, 1.0, false);
         let staged = replay_stage(preview, Some(full));
-        let error = match prepare_first_live_replay_from_recorded(&EngineOptions::default(), Path::new("not-read.wav"), 0,
-            &staged.recipe, staged.evidence) {
-            Ok(_) => panic!("unknown producer became comparable"), Err(error) => error,
+        let error = match prepare_first_live_replay_from_recorded(
+            &EngineOptions::default(),
+            Path::new("not-read.wav"),
+            0,
+            &staged.recipe,
+            staged.evidence,
+        ) {
+            Ok(_) => panic!("unknown producer became comparable"),
+            Err(error) => error,
         };
         assert!(error.to_string().contains("producer build revision"));
     }
@@ -6221,9 +7502,18 @@ mod tests {
         };
         cache::fill_missing(&path, &options.cache_dir, &pcm).unwrap();
         let (tx, rx) = mpsc::sync_channel(3);
-        assert!(prepare_first_live(&options, &path, 0, &tx, &AtomicBool::new(false), Some(pcm)));
+        assert!(prepare_first_live(
+            &options,
+            &path,
+            0,
+            &tx,
+            &AtomicBool::new(false),
+            Some(pcm)
+        ));
         assert!(matches!(rx.try_recv(), Ok(LoaderMsg::Ready(track, _)) if track.preview));
-        assert!(matches!(rx.try_iter().last(), Some(LoaderMsg::Upgrade(track, _)) if !track.preview));
+        assert!(
+            matches!(rx.try_iter().last(), Some(LoaderMsg::Upgrade(track, _)) if !track.preview)
+        );
     }
 
     #[test]
@@ -6241,8 +7531,12 @@ mod tests {
         let path = dir.path().join("pair.wav");
         let pcm = crate::testutil::synth_track(180.0, 8, 32, 8, 8_000);
         crate::testutil::write_wav(&path, &pcm).unwrap();
-        let options = EngineOptions { output_sample_rate: 8_000, cache_dir: dir.path().join("cache"),
-            capture_first_live_provenance: false, ..Default::default() };
+        let options = EngineOptions {
+            output_sample_rate: 8_000,
+            cache_dir: dir.path().join("cache"),
+            capture_first_live_provenance: false,
+            ..Default::default()
+        };
         cache::fill_missing(&path, &options.cache_dir, &pcm).unwrap();
         let (admit, seen) = mpsc::channel();
         let engine = Engine::new_forward_only(options, Box::new(Pair(path, admit, 0))).unwrap();
@@ -6251,8 +7545,10 @@ mod tests {
         for index in 0..2 {
             assert_eq!(seen.recv_timeout(Duration::from_secs(10)).unwrap(), index);
         }
-        assert!(matches!(engine.loader_rx.try_recv(), Ok(LoaderMsg::Ready(t, None))
-            if t.playlist_index == 0 && t.preview));
+        assert!(
+            matches!(engine.loader_rx.try_recv(), Ok(LoaderMsg::Ready(t, None))
+            if t.playlist_index == 0 && t.preview)
+        );
         assert!(seen.try_recv().is_err());
     }
 
@@ -6260,13 +7556,26 @@ mod tests {
     fn repeated_track_extensions_follow_their_own_pcm() {
         let active = upgrade_test_track("repeat.wav", 32, 0.25, 1.0, true);
         let next = upgrade_test_track("repeat.wav", 32, 0.5, 1.0, true);
-        let mut engine = Engine::from_prepared(EngineOptions::default(), vec![active.clone(), next.clone()]).unwrap();
+        let mut engine =
+            Engine::from_prepared(EngineOptions::default(), vec![active.clone(), next.clone()])
+                .unwrap();
         engine.next_track.as_mut().unwrap().intro_bars = 8;
         assert!(!engine.auto_entry_ready());
         let full = upgrade_test_track("repeat.wav", 128, 0.75, 1.0, false);
-        engine.apply_matching_upgrade(full.clone(), None, Some(Arc::downgrade(&next.samples)), false);
-        assert!(Arc::ptr_eq(&engine.active.as_ref().unwrap().track.samples, &active.samples));
-        assert!(Arc::ptr_eq(&engine.next_track.as_ref().unwrap().samples, &full.samples));
+        engine.apply_matching_upgrade(
+            full.clone(),
+            None,
+            Some(Arc::downgrade(&next.samples)),
+            false,
+        );
+        assert!(Arc::ptr_eq(
+            &engine.active.as_ref().unwrap().track.samples,
+            &active.samples
+        ));
+        assert!(Arc::ptr_eq(
+            &engine.next_track.as_ref().unwrap().samples,
+            &full.samples
+        ));
         assert!(engine.auto_entry_ready());
         engine.next_track = Some(upgrade_test_track("repeat.wav", 32, 0.1, 1.0, true));
         engine.apply_matching_upgrade(full, None, Some(Arc::downgrade(&next.samples)), false);
@@ -6277,7 +7586,9 @@ mod tests {
     fn skipping_a_preview_completes_startup_on_the_successor_upgrade() {
         let active = upgrade_test_track("repeat.wav", 32, 0.25, 1.0, true);
         let next = upgrade_test_track("repeat.wav", 32, 0.5, 1.0, true);
-        let mut engine = Engine::from_prepared(EngineOptions::default(), vec![active.clone(), next.clone()]).unwrap();
+        let mut engine =
+            Engine::from_prepared(EngineOptions::default(), vec![active.clone(), next.clone()])
+                .unwrap();
         let (tx, rx) = mpsc::sync_channel(4);
         engine.loader_rx = rx;
         engine.loader_exhausted = false;
@@ -6288,7 +7599,8 @@ mod tests {
                 previous: Arc::downgrade(&previous.samples),
                 track: upgrade_test_track("repeat.wav", 128, 0.75, 1.0, false),
                 first,
-            }).unwrap();
+            })
+            .unwrap();
             engine.drain_loader();
             assert_eq!(engine.is_first_live_full_ready(), !first);
         }
@@ -6300,14 +7612,34 @@ mod tests {
         let path = dir.path().join("next.wav");
         let buffer = crate::testutil::synth_track(180.0, 8, 32, 8, 8_000);
         crate::testutil::write_wav(&path, &buffer).unwrap();
-        let options = EngineOptions { output_sample_rate: 8_000, cache_dir: dir.path().join("cache"),
-            capture_first_live_provenance: false, ..Default::default() };
+        let options = EngineOptions {
+            output_sample_rate: 8_000,
+            cache_dir: dir.path().join("cache"),
+            capture_first_live_provenance: false,
+            ..Default::default()
+        };
         let (tx, rx) = mpsc::sync_channel(16);
-        assert!(stream_next(&options, &path, 1, &tx, &AtomicBool::new(false), Some(buffer)));
-        let LoaderMsg::Ready(mut track, None) = rx.try_recv().unwrap() else { panic!() };
+        assert!(stream_next(
+            &options,
+            &path,
+            1,
+            &tx,
+            &AtomicBool::new(false),
+            Some(buffer)
+        ));
+        let LoaderMsg::Ready(mut track, None) = rx.try_recv().unwrap() else {
+            panic!()
+        };
         assert!(track.preview && track.frames > track.first_downbeat_out);
         for msg in rx.try_iter() {
-            let LoaderMsg::Extend { previous, track: longer, first: false } = msg else { panic!() };
+            let LoaderMsg::Extend {
+                previous,
+                track: longer,
+                first: false,
+            } = msg
+            else {
+                panic!()
+            };
             assert!(Arc::ptr_eq(&previous.upgrade().unwrap(), &track.samples));
             assert!(longer.frames > track.frames);
             assert_eq!(longer.first_downbeat_out, track.first_downbeat_out);
@@ -6331,16 +7663,29 @@ mod tests {
             ..Default::default()
         };
         let (tx, rx) = mpsc::sync_channel(4);
-        assert!(prepare_first_live(&options, &path, 0, &tx, &AtomicBool::new(false), None));
+        assert!(prepare_first_live(
+            &options,
+            &path,
+            0,
+            &tx,
+            &AtomicBool::new(false),
+            None
+        ));
         let messages: Vec<_> = rx.try_iter().collect();
-        let [LoaderMsg::Ready(prefix, None), LoaderMsg::Upgrade(head, None), ..,
-            LoaderMsg::Failed { attempt: FailedAttempt::AfterPreview(sent), .. }] = &messages[..]
-        else { panic!("missing streamed prefix, head or failure") };
+        let [LoaderMsg::Ready(prefix, None), LoaderMsg::Upgrade(head, None), .., LoaderMsg::Failed {
+            attempt: FailedAttempt::AfterPreview(sent),
+            ..
+        }] = &messages[..]
+        else {
+            panic!("missing streamed prefix, head or failure")
+        };
         assert!(prefix.preview && head.preview && prefix.frames < head.frames);
         assert_eq!(prefix.first_downbeat_out, head.first_downbeat_out);
         assert_eq!(sent.len(), messages.len() - 1);
         for (msg, weak) in messages.iter().zip(sent) {
-            let (LoaderMsg::Ready(track, _) | LoaderMsg::Upgrade(track, _)) = msg else { panic!() };
+            let (LoaderMsg::Ready(track, _) | LoaderMsg::Upgrade(track, _)) = msg else {
+                panic!()
+            };
             assert!(Arc::ptr_eq(&weak.upgrade().unwrap(), &track.samples));
         }
     }
@@ -6362,26 +7707,44 @@ mod tests {
                 ..EngineOptions::default()
             };
             let (sender, receiver) = mpsc::sync_channel(2);
-            assert!(prepare_first_live(&options, &path, 0, &sender, &AtomicBool::new(false), None));
+            assert!(prepare_first_live(
+                &options,
+                &path,
+                0,
+                &sender,
+                &AtomicBool::new(false),
+                None
+            ));
 
             let messages: Vec<_> = receiver.try_iter().collect();
             match (transferred, messages.as_slice()) {
-                (false, [LoaderMsg::Failed { attempt: FailedAttempt::BeforeReady, .. }]) => {}
-                (true, [
-                    LoaderMsg::Ready(preview, None),
-                    LoaderMsg::Failed {
+                (
+                    false,
+                    [LoaderMsg::Failed {
+                        attempt: FailedAttempt::BeforeReady,
+                        ..
+                    }],
+                ) => {}
+                (
+                    true,
+                    [LoaderMsg::Ready(preview, None), LoaderMsg::Failed {
                         attempt: FailedAttempt::AfterPreview(failed_previews),
                         ..
-                    },
-                ]) => {
+                    }],
+                ) => {
                     assert!(preview.preview);
                     let [failed_preview] = failed_previews.as_slice() else {
                         panic!("one preview was sent, {} reported", failed_previews.len());
                     };
-                    let failed_preview = failed_preview.upgrade().expect("sent preview remains alive");
+                    let failed_preview = failed_preview
+                        .upgrade()
+                        .expect("sent preview remains alive");
                     assert!(Arc::ptr_eq(&failed_preview, &preview.samples));
                 }
-                (_, other) => panic!("unexpected first-live producer messages for {name}: {}", other.len()),
+                (_, other) => panic!(
+                    "unexpected first-live producer messages for {name}: {}",
+                    other.len()
+                ),
             }
         }
     }
@@ -6393,8 +7756,13 @@ mod tests {
             let path = directory.path().join(format!("{name}.wav"));
             let buffer = crate::testutil::synth_track(180.0, bars, bars, bars, 8_000);
             crate::testutil::write_wav(&path, &buffer).unwrap();
-            let options = EngineOptions { output_sample_rate: 8_000, rate: 1.07,
-                cache_dir: directory.path().join("cache"), loop_playlist: false, ..EngineOptions::default() };
+            let options = EngineOptions {
+                output_sample_rate: 8_000,
+                rate: 1.07,
+                cache_dir: directory.path().join("cache"),
+                loop_playlist: false,
+                ..EngineOptions::default()
+            };
             if !has_preview {
                 let decoded = decode::decode_file(&path).unwrap();
                 let mut labels = cache::provisional(&decoded, "cached-single.wav");
@@ -6403,23 +7771,50 @@ mod tests {
                 labels.outro_bars_manual = true;
                 labels.intro_bpm = 179.993_761_483_271_03;
                 labels.gain_db = -0.003_762_913_499_987_125;
-                cache::store(&options.cache_dir, &cache::content_hash(&path).unwrap(), &labels).unwrap();
+                cache::store(
+                    &options.cache_dir,
+                    &cache::content_hash(&path).unwrap(),
+                    &labels,
+                )
+                .unwrap();
             }
             let (sender, receiver) = mpsc::sync_channel(2);
-            assert!(prepare_first_live(&options, &path, 0, &sender, &AtomicBool::new(false), None));
+            assert!(prepare_first_live(
+                &options,
+                &path,
+                0,
+                &sender,
+                &AtomicBool::new(false),
+                None
+            ));
             let (initial, full, provenance) = match receiver.try_recv().unwrap() {
                 LoaderMsg::Ready(initial, Some(provenance)) => (initial, None, provenance),
                 LoaderMsg::Ready(initial, None) => match receiver.try_recv().unwrap() {
                     LoaderMsg::Upgrade(full, Some(provenance)) => (initial, Some(full), provenance),
                     _ => panic!("production preview did not produce its full upgrade"),
                 },
-                LoaderMsg::Failed { message, .. } => panic!("production first-live failed for {name}: {message}"),
+                LoaderMsg::Failed { message, .. } => {
+                    panic!("production first-live failed for {name}: {message}")
+                }
                 _ => panic!("production first-live did not produce its initial track for {name}"),
             };
-            assert!(provenance.evidence.is_comparable(), "recorded producer proof requires a clean committed core");
+            assert!(
+                provenance.evidence.is_comparable(),
+                "recorded producer proof requires a clean committed core"
+            );
             assert_eq!(provenance.recipe.has_preview(), has_preview);
-            let recipe = FirstLiveReplayRecipe::from_recorded_json(&serde_json::to_vec(&*provenance.recipe).unwrap()).unwrap();
-            let regenerated = prepare_first_live_replay_from_recorded(&options, &path, 0, &recipe, provenance.evidence).unwrap();
+            let recipe = FirstLiveReplayRecipe::from_recorded_json(
+                &serde_json::to_vec(&*provenance.recipe).unwrap(),
+            )
+            .unwrap();
+            let regenerated = prepare_first_live_replay_from_recorded(
+                &options,
+                &path,
+                0,
+                &recipe,
+                provenance.evidence,
+            )
+            .unwrap();
             assert_eq!(hash_track(&regenerated.initial), hash_track(&initial));
             assert_eq!(*regenerated.initial.samples, *initial.samples);
             assert_eq!(regenerated.evidence, provenance.evidence);
@@ -6439,14 +7834,31 @@ mod tests {
                     2 => changed.full_prepared_sha256[0] ^= 1,
                     _ => changed.preparation_sha256[0] ^= 1,
                 }
-                assert!(prepare_first_live_replay_from_recorded(&options, &path, 0, &recipe, changed).is_err());
+                assert!(prepare_first_live_replay_from_recorded(
+                    &options, &path, 0, &recipe, changed
+                )
+                .is_err());
             }
-            assert!(prepare_first_live_replay_from_recorded(&options, &path, 1, &recipe, provenance.evidence).is_err());
+            assert!(prepare_first_live_replay_from_recorded(
+                &options,
+                &path,
+                1,
+                &recipe,
+                provenance.evidence
+            )
+            .is_err());
             let other = directory.path().join("other.wav");
             let mut changed = buffer;
             changed.samples[0] = 0.25;
             crate::testutil::write_wav(&other, &changed).unwrap();
-            assert!(prepare_first_live_replay_from_recorded(&options, &other, 0, &recipe, provenance.evidence).is_err());
+            assert!(prepare_first_live_replay_from_recorded(
+                &options,
+                &other,
+                0,
+                &recipe,
+                provenance.evidence
+            )
+            .is_err());
         }
     }
 
@@ -6457,10 +7869,22 @@ mod tests {
             let frames = span as usize + 48;
             let mut preview = upgrade_test_track("upgrade.wav", frames, 0.0, 0.5, true);
             let mut full = upgrade_test_track("upgrade.wav", frames, 0.0, 0.25, false);
-            Arc::make_mut(&mut preview.samples).edit(|samples| samples.as_chunks_mut::<2>().0.iter_mut().enumerate()
-                .for_each(|(i, s)| s.fill(0.1 + i as f32 / 1000.0)));
-            Arc::make_mut(&mut full.samples).edit(|samples| samples.as_chunks_mut::<2>().0.iter_mut().enumerate()
-                .for_each(|(i, s)| s.fill(-0.7 + i as f32 / 2000.0)));
+            Arc::make_mut(&mut preview.samples).edit(|samples| {
+                samples
+                    .as_chunks_mut::<2>()
+                    .0
+                    .iter_mut()
+                    .enumerate()
+                    .for_each(|(i, s)| s.fill(0.1 + i as f32 / 1000.0))
+            });
+            Arc::make_mut(&mut full.samples).edit(|samples| {
+                samples
+                    .as_chunks_mut::<2>()
+                    .0
+                    .iter_mut()
+                    .enumerate()
+                    .for_each(|(i, s)| s.fill(-0.7 + i as f32 / 2000.0))
+            });
             let options = EngineOptions {
                 output_sample_rate: sr,
                 loop_playlist: false,
@@ -6478,7 +7902,10 @@ mod tests {
             assert!(!active.track.preview);
             assert_eq!(active.track.intro_bars, full.intro_bars);
             assert!(active.upgrade_fade.is_some());
-            assert_ne!(engine.nav_gen, generation, "Upgrade invalidates stale plans");
+            assert_ne!(
+                engine.nav_gen, generation,
+                "Upgrade invalidates stale plans"
+            );
 
             let mut rendered = Vec::new();
             for chunk in [3usize, 19, (span as usize).saturating_sub(22), 2] {
@@ -6486,13 +7913,27 @@ mod tests {
                 assert_eq!(engine.render(&mut out), chunk);
                 rendered.extend_from_slice(&out);
             }
-            let old_at_arrival = preview.samples.to_vec()[arrival as usize * 2] * preview.gain_linear;
+            let old_at_arrival =
+                preview.samples.to_vec()[arrival as usize * 2] * preview.gain_linear;
             let full_at_arrival = full.samples.to_vec()[arrival as usize * 2] * full.gain_linear;
-            assert_eq!(rendered[0], old_at_arrival, "{sr}Hz first frame uses old arrival waveform");
-            assert_ne!(rendered[0], full_at_arrival, "hard replacement would fail this");
+            assert_eq!(
+                rendered[0], old_at_arrival,
+                "{sr}Hz first frame uses old arrival waveform"
+            );
+            assert_ne!(
+                rendered[0], full_at_arrival,
+                "hard replacement would fail this"
+            );
             let last = (span as usize - 1) * 2;
-            assert_eq!(rendered[last], full.samples.to_vec()[(arrival as usize + span as usize - 1) * 2] * full.gain_linear);
-            assert_eq!(rendered[span as usize * 2], full.samples.to_vec()[(arrival as usize + span as usize) * 2] * full.gain_linear);
+            assert_eq!(
+                rendered[last],
+                full.samples.to_vec()[(arrival as usize + span as usize - 1) * 2]
+                    * full.gain_linear
+            );
+            assert_eq!(
+                rendered[span as usize * 2],
+                full.samples.to_vec()[(arrival as usize + span as usize) * 2] * full.gain_linear
+            );
             assert!(engine.active.as_ref().unwrap().upgrade_fade.is_none());
         }
     }
@@ -6505,15 +7946,23 @@ mod tests {
         for old_playhead in [0u64, 1, 2] {
             let old = upgrade_test_track("upgrade.wav", 1, 0.75, 1.0, true);
             let mut deck = Deck {
-                track: full.clone(), playhead: 0, highpass_enabled: false,
+                track: full.clone(),
+                playhead: 0,
+                highpass_enabled: false,
                 filter: StereoHighPass::new(sr, 300.0),
-                upgrade_fade: Some(UpgradeFade { track: old, playhead: old_playhead,
-                    frames_into: 0, frames: span }),
+                upgrade_fade: Some(UpgradeFade {
+                    track: old,
+                    playhead: old_playhead,
+                    frames_into: 0,
+                    frames: span,
+                }),
             };
             let first = read_deck_frame(&mut deck).0;
             assert_eq!(first, if old_playhead == 0 { 0.75 } else { 0.0 });
             for chunk in [7u64, 19, span - 1 - 26] {
-                for _ in 0..chunk { let _ = read_deck_frame(&mut deck); }
+                for _ in 0..chunk {
+                    let _ = read_deck_frame(&mut deck);
+                }
             }
             assert!(deck.upgrade_fade.is_none());
             assert_eq!(read_deck_frame(&mut deck), (0.25, 0.25));
@@ -6528,7 +7977,10 @@ mod tests {
         Stale,
     }
 
-    fn install_phase_receiver(engine: &mut Engine, state: PhaseReceiverState) -> Option<SyncSender<(u64, u64, u64)>> {
+    fn install_phase_receiver(
+        engine: &mut Engine,
+        state: PhaseReceiverState,
+    ) -> Option<SyncSender<(u64, u64, u64)>> {
         match state {
             PhaseReceiverState::Missing => {
                 engine.phase_align_rx = None;
@@ -6562,13 +8014,21 @@ mod tests {
                 PhaseReceiverState::Delayed,
                 PhaseReceiverState::Disconnected,
                 PhaseReceiverState::Stale,
-                ] {
+            ] {
                 let mut engine = phase_test_engine(true, 8, sample_rate);
                 let _delayed_sender = install_phase_receiver(&mut engine, state);
                 reset_phase_align_calls_on_thread();
                 engine.begin_transition(0);
-                assert_eq!(phase_align_calls_on_thread(), 0, "automatic at {sample_rate}");
-                assert_eq!(engine.active.as_ref().unwrap().playhead, 0, "nominal automatic entry");
+                assert_eq!(
+                    phase_align_calls_on_thread(),
+                    0,
+                    "automatic at {sample_rate}"
+                );
+                assert_eq!(
+                    engine.active.as_ref().unwrap().playhead,
+                    0,
+                    "nominal automatic entry"
+                );
             }
         }
     }
@@ -6583,11 +8043,17 @@ mod tests {
         ] {
             let mut engine = phase_test_engine(true, 8, 44_100);
             let _delayed_sender = install_phase_receiver(&mut engine, state);
-            let plan = engine.manual_simple_plan(NavAction::TransitionToNext, "worker unavailable").unwrap();
+            let plan = engine
+                .manual_simple_plan(NavAction::TransitionToNext, "worker unavailable")
+                .unwrap();
             reset_phase_align_calls_on_thread();
             engine.commit_manual_plan(plan);
             assert_eq!(phase_align_calls_on_thread(), 0, "nav fallback");
-            assert_eq!(engine.active.as_ref().unwrap().playhead, 0, "nominal nav entry");
+            assert_eq!(
+                engine.active.as_ref().unwrap().playhead,
+                0,
+                "nominal nav entry"
+            );
         }
     }
 
@@ -6597,7 +8063,10 @@ mod tests {
         engine.phase_align_rx = None;
         reset_phase_align_calls_on_thread();
         engine.begin_transition(0);
-        assert!(phase_align_calls_on_thread() > 0, "offline must retain phase alignment");
+        assert!(
+            phase_align_calls_on_thread() > 0,
+            "offline must retain phase alignment"
+        );
     }
 
     #[test]
@@ -6609,16 +8078,30 @@ mod tests {
             loop_playlist: false,
             ..EngineOptions::default()
         };
-        let mut replay = Engine::from_prepared_first_live(options,
-            replay_stage(phase_test_track(0, 8, 16), None), vec![phase_test_track(1, 8, 16)],
-            FirstLiveReplaySchedule { ready_at_render_frame: 0, upgrade_at_render_frame: None, upgrade_adoption: None }).unwrap();
+        let mut replay = Engine::from_prepared_first_live(
+            options,
+            replay_stage(phase_test_track(0, 8, 16), None),
+            vec![phase_test_track(1, 8, 16)],
+            FirstLiveReplaySchedule {
+                ready_at_render_frame: 0,
+                upgrade_at_render_frame: None,
+                upgrade_adoption: None,
+            },
+        )
+        .unwrap();
         assert_eq!(replay.render(&mut [0.0; 2]), 1);
         replay.active.as_mut().unwrap().playhead = 16;
         replay.clear_phase_align();
         reset_phase_align_calls_on_thread();
         replay.begin_transition(0);
-        assert!(phase_align_calls_on_thread() > 0, "staged offline replay must retain phase alignment");
-        assert_eq!(replay.active.as_ref().unwrap().playhead, ordinary.active.as_ref().unwrap().playhead);
+        assert!(
+            phase_align_calls_on_thread() > 0,
+            "staged offline replay must retain phase alignment"
+        );
+        assert_eq!(
+            replay.active.as_ref().unwrap().playhead,
+            ordinary.active.as_ref().unwrap().playhead
+        );
         assert_eq!(replay.render_one_frame(), ordinary.render_one_frame());
     }
 
@@ -6627,7 +8110,10 @@ mod tests {
         for sample_rate in [44_100, 48_000] {
             for intro in [0, 1, 7, 8, 9] {
                 let p = plan_transition(4, intro, 8);
-                assert!(p.m <= intro && p.skip <= intro, "I={intro}, sr={sample_rate}");
+                assert!(
+                    p.m <= intro && p.skip <= intro,
+                    "I={intro}, sr={sample_rate}"
+                );
                 assert!(p.fadeout_start <= p.fadeout_end);
                 let mut engine = phase_test_engine(true, intro, sample_rate);
                 engine.phase_align_rx = None;
@@ -6641,10 +8127,19 @@ mod tests {
                 engine.begin_transition(0);
                 for _ in 0..4 {
                     let (left, right) = engine.render_one_frame();
-                    assert!(left.is_finite() && right.is_finite(), "I={intro}, sr={sample_rate}");
-                    assert!(left.abs() <= 1.0 && right.abs() <= 1.0, "peak I={intro}, sr={sample_rate}");
+                    assert!(
+                        left.is_finite() && right.is_finite(),
+                        "I={intro}, sr={sample_rate}"
+                    );
+                    assert!(
+                        left.abs() <= 1.0 && right.abs() <= 1.0,
+                        "peak I={intro}, sr={sample_rate}"
+                    );
                 }
-                assert!(engine.prev.is_none(), "previous deck survived I={intro}, sr={sample_rate}");
+                assert!(
+                    engine.prev.is_none(),
+                    "previous deck survived I={intro}, sr={sample_rate}"
+                );
                 let (left, right) = engine.render_one_frame();
                 assert_eq!(left, 0.0, "prev residual I={intro}, sr={sample_rate}");
                 assert_ne!(right, 0.0, "silent active gap I={intro}, sr={sample_rate}");
@@ -6961,22 +8456,32 @@ mod tests {
         for b in 0..beats {
             let kick = (f64::from(b) * beat).round() as i64 + kick_shift;
             if kick >= 0 && (kick as usize) < frames {
-                for (i, frame) in (kick as usize..(kick as usize + (0.06 * f64::from(sr)) as usize).min(frames)).enumerate() {
+                for (i, frame) in (kick as usize
+                    ..(kick as usize + (0.06 * f64::from(sr)) as usize).min(frames))
+                    .enumerate()
+                {
                     let t = i as f64 / f64::from(sr);
-                    mono[frame] += 0.9 * (-t / 0.03).exp() as f32
+                    mono[frame] += 0.9
+                        * (-t / 0.03).exp() as f32
                         * (2.0 * std::f64::consts::PI * 60.0 * t).sin() as f32;
                 }
             }
             let hat = (f64::from(b) * beat + beat * 0.5).round() as i64 + hat_shift;
             if hat >= 0 && (hat as usize) < frames {
-                for (i, frame) in (hat as usize..(hat as usize + (0.02 * f64::from(sr)) as usize).min(frames)).enumerate() {
+                for (i, frame) in (hat as usize
+                    ..(hat as usize + (0.02 * f64::from(sr)) as usize).min(frames))
+                    .enumerate()
+                {
                     let t = i as f64 / f64::from(sr);
-                    mono[frame] += 0.45 * (-t / 0.006).exp() as f32
+                    mono[frame] += 0.45
+                        * (-t / 0.006).exp() as f32
                         * (2.0 * std::f64::consts::PI * 9_000.0 * t).sin() as f32;
                 }
             }
         }
-        mono.into_iter().flat_map(|sample| [sample, sample]).collect()
+        mono.into_iter()
+            .flat_map(|sample| [sample, sample])
+            .collect()
     }
 
     #[test]
@@ -6984,7 +8489,8 @@ mod tests {
         for sr in [44_100u32, 48_000] {
             let beat = f64::from(sr) * 60.0 / 198.0;
             let prev = phase_reference_fixture(sr, beat, 0, 0);
-            let shifted = phase_reference_fixture(sr, beat, 0, (0.07 * f64::from(sr)).round() as i64);
+            let shifted =
+                phase_reference_fixture(sr, beat, 0, (0.07 * f64::from(sr)).round() as i64);
             let start = (4.0 * beat).round() as u64;
             let prepared = PreparedPhaseReference::new(&prev, start, sr, beat).expect("reference");
             assert_eq!(
@@ -6992,10 +8498,18 @@ mod tests {
                 prepared.align(&shifted, start),
                 "{sr}Hz ordinary entry",
             );
-            let early = phase_reference_fixture(sr, beat,
-                -(0.07 * f64::from(sr)).round() as i64, -(0.07 * f64::from(sr)).round() as i64);
+            let early = phase_reference_fixture(
+                sr,
+                beat,
+                -(0.07 * f64::from(sr)).round() as i64,
+                -(0.07 * f64::from(sr)).round() as i64,
+            );
             let head_one_shot = align_next_entry_scored(&prev, start, &early, 0, sr, beat);
-            assert_eq!(head_one_shot, prepared.align(&early, 0), "{sr}Hz head clamp");
+            assert_eq!(
+                head_one_shot,
+                prepared.align(&early, 0),
+                "{sr}Hz head clamp"
+            );
             assert_eq!(head_one_shot.0, 0, "{sr}Hz head entry must stay at zero");
             assert!(head_one_shot.2 > 0, "{sr}Hz head clamp must nudge prev");
 
@@ -7003,14 +8517,18 @@ mod tests {
             let short = &shifted[..short_frames];
             assert_eq!(
                 align_next_entry_scored(&prev, 0, short, 0, sr, beat),
-                PreparedPhaseReference::new(&prev, 0, sr, beat).unwrap().align(short, 0),
+                PreparedPhaseReference::new(&prev, 0, sr, beat)
+                    .unwrap()
+                    .align(short, 0),
                 "{sr}Hz short window",
             );
 
             let silence = vec![0.0; prev.len()];
             assert_eq!(
                 align_next_entry_scored(&silence, start, &silence, start, sr, beat),
-                PreparedPhaseReference::new(&silence, start, sr, beat).unwrap().align(&silence, start),
+                PreparedPhaseReference::new(&silence, start, sr, beat)
+                    .unwrap()
+                    .align(&silence, start),
                 "{sr}Hz silence",
             );
         }
@@ -7436,7 +8954,8 @@ mod tests {
         let shutdown = AtomicBool::new(false);
         let path_bg = path.clone();
         let opts = options.clone();
-        let handle = thread::spawn(move || prepare_first_live(&opts, &path_bg, 0, &tx, &shutdown, None));
+        let handle =
+            thread::spawn(move || prepare_first_live(&opts, &path_bg, 0, &tx, &shutdown, None));
 
         let mut preview = false;
         let mut upgrade_outro = None;
@@ -7489,24 +9008,54 @@ mod tests {
             let bar = f64::from(sr) * 60.0 / 180.0 * 4.0;
             let frames = (samples.len() / 2) as u64;
             for beats in 0..=16u64 {
-                let active = PreparedTrack { path: PathBuf::from("active.wav"), playlist_index: 0,
-                    samples: Arc::clone(&samples), frames, first_downbeat_out: 0,
+                let active = PreparedTrack {
+                    path: PathBuf::from("active.wav"),
+                    playlist_index: 0,
+                    samples: Arc::clone(&samples),
+                    frames,
+                    first_downbeat_out: 0,
                     outro_start_out: frames.saturating_sub(bar_to_frames(16, bar)),
                     outro_end_anchored_out: frames.saturating_sub(bar_to_frames(16, bar)),
-                    intro_bars: 16, outro_bars: 16, gain_linear: 1.0, preview: false, head_only: false };
-                let next = PreparedTrack { path: PathBuf::from("next.wav"), playlist_index: 1,
-                    samples: Arc::clone(&samples), ..active.clone() };
+                    intro_bars: 16,
+                    outro_bars: 16,
+                    gain_linear: 1.0,
+                    preview: false,
+                    head_only: false,
+                };
+                let next = PreparedTrack {
+                    path: PathBuf::from("next.wav"),
+                    playlist_index: 1,
+                    samples: Arc::clone(&samples),
+                    ..active.clone()
+                };
                 let base = (beats as f64 * bar / 4.0).round() as u64;
                 for offset in [-1i64, 0, 1] {
                     let earliest = (base as i64 + offset).max(0) as u64;
-                    let request = ManualRequest { generation: 1, key: manual_key(NavAction::TransitionToNext, &active, &next),
-                        playhead: earliest, deadline: u64::MAX, active: Arc::clone(&samples), target: Arc::clone(&samples),
-                        bar_frames: bar, sample_rate: sr, target_bpm: 180.0, fade_bars: 4 };
+                    let request = ManualRequest {
+                        generation: 1,
+                        key: manual_key(NavAction::TransitionToNext, &active, &next),
+                        playhead: earliest,
+                        deadline: u64::MAX,
+                        active: Arc::clone(&samples),
+                        target: Arc::clone(&samples),
+                        bar_frames: bar,
+                        sample_rate: sr,
+                        target_bpm: 180.0,
+                        fade_bars: 4,
+                    };
                     let plan = build_manual_plan(request);
-                    assert!(!plan.simple, "sr={sr} beat={beats} offset={offset}: {}", plan.reason);
+                    assert!(
+                        !plan.simple,
+                        "sr={sr} beat={beats} offset={offset}: {}",
+                        plan.reason
+                    );
                     assert_eq!(plan.reason, "four-bar sync");
-                    let expect_start = ((earliest as f64 / (4.0 * bar)).ceil() * 4.0 * bar).round() as u64;
-                    assert_eq!(plan.start, expect_start, "sr={sr} beat={beats} offset={offset}");
+                    let expect_start =
+                        ((earliest as f64 / (4.0 * bar)).ceil() * 4.0 * bar).round() as u64;
+                    assert_eq!(
+                        plan.start, expect_start,
+                        "sr={sr} beat={beats} offset={offset}"
+                    );
                     assert!(plan.start >= earliest);
                     assert_eq!(plan.entry, bar_to_frames(0, bar));
                     assert_eq!(plan.fade_in_end, bar_to_frames(4, bar));
@@ -7517,7 +9066,12 @@ mod tests {
         }
     }
 
-    fn controlled_manual_plan(engine: &Engine, action: NavAction, start: u64, entry: u64) -> ManualPlan {
+    fn controlled_manual_plan(
+        engine: &Engine,
+        action: NavAction,
+        start: u64,
+        entry: u64,
+    ) -> ManualPlan {
         let active = engine.active.as_ref().expect("active");
         let target = match action {
             NavAction::TransitionToNext => engine.next_track.as_ref().expect("next"),
@@ -7525,9 +9079,19 @@ mod tests {
             NavAction::RestartCurrent => &active.track,
             _ => panic!("not a transition"),
         };
-        ManualPlan { generation: engine.nav_gen, key: manual_key(action, &active.track, target),
-            start, entry, prev_nudge: 0, fade_in_end: 1, fade_out_start: 0,
-            fade_out_end: 1, target_horizon: 1, simple: true, reason: "controlled reply" }
+        ManualPlan {
+            generation: engine.nav_gen,
+            key: manual_key(action, &active.track, target),
+            start,
+            entry,
+            prev_nudge: 0,
+            fade_in_end: 1,
+            fade_out_start: 0,
+            fade_out_end: 1,
+            target_horizon: 1,
+            simple: true,
+            reason: "controlled reply",
+        }
     }
 
     #[test]
@@ -7535,7 +9099,11 @@ mod tests {
         let mut engine = phase_test_engine(true, 8, 44_100);
         let start = engine.active.as_ref().unwrap().playhead + 2;
         engine.pending_nav = Some(PendingNav::Planned(controlled_manual_plan(
-            &engine, NavAction::TransitionToNext, start, 7)));
+            &engine,
+            NavAction::TransitionToNext,
+            start,
+            7,
+        )));
         engine.tick_pending_nav();
         assert!(engine.transition.is_none());
         engine.active.as_mut().unwrap().playhead = start;
@@ -7553,14 +9121,25 @@ mod tests {
         let generation = engine.nav_gen;
         engine.manual_deadline = Some(now + 32);
         engine.pending_nav = Some(PendingNav::Planned(controlled_manual_plan(
-            &engine, NavAction::TransitionToNext, now - 1, 7)));
+            &engine,
+            NavAction::TransitionToNext,
+            now - 1,
+            7,
+        )));
         engine.tick_pending_nav();
         assert!(engine.transition.is_none());
         let replanned = request_rx.try_recv().expect("fresh work was dispatched");
-        assert!(replanned.playhead > now, "the new phase search must use a future position");
+        assert!(
+            replanned.playhead > now,
+            "the new phase search must use a future position"
+        );
         assert_eq!(replanned.generation, generation);
         assert_eq!(replanned.key.action, NavAction::TransitionToNext);
-        assert_eq!(engine.manual_deadline, Some(now + 32), "retry must not extend the deadline");
+        assert_eq!(
+            engine.manual_deadline,
+            Some(now + 32),
+            "retry must not extend the deadline"
+        );
         assert!(engine.manual_in_flight);
     }
 
@@ -7591,10 +9170,16 @@ mod tests {
         engine.manual_deadline = Some(now);
         engine.manual_action = Some(NavAction::TransitionToNext);
         engine.pending_nav = Some(PendingNav::Planned(controlled_manual_plan(
-            &engine, NavAction::TransitionToNext, now + 8, 7)));
+            &engine,
+            NavAction::TransitionToNext,
+            now + 8,
+            7,
+        )));
         engine.tick_pending_nav();
         assert!(engine.transition.is_some());
-        let diagnostic = engine.last_manual_plan_diagnostic().expect("fallback diagnostic");
+        let diagnostic = engine
+            .last_manual_plan_diagnostic()
+            .expect("fallback diagnostic");
         assert!(diagnostic.simple);
         assert_eq!(diagnostic.reason, "deadline fallback");
         engine.tick_pending_nav();
@@ -7618,24 +9203,38 @@ mod tests {
             }
         }
         let trace: Vec<_> = trace_rx.try_iter().collect();
-        let accepted = trace.iter().find_map(|event| match event {
-            NavigationTrace::Accepted { generation, .. } => Some(*generation),
-            _ => None,
-        }).expect("accepted request");
-        let lifecycle: Vec<_> = trace.iter().filter_map(|event| match event {
-            NavigationTrace::PlanApplied { generation, plan, .. }
-                if *generation == accepted => Some(("plan", plan.reason)),
-            NavigationTrace::TransitionStarted { generation, .. }
-                if *generation == accepted => Some(("started", "")),
-            NavigationTrace::FadeCompleted { generation, .. }
-                if *generation == accepted => Some(("completed", "")),
-            _ => None,
-        }).collect();
-        assert_eq!(lifecycle, vec![
-            ("plan", "deadline fallback"),
-            ("started", ""),
-            ("completed", ""),
-        ]);
+        let accepted = trace
+            .iter()
+            .find_map(|event| match event {
+                NavigationTrace::Accepted { generation, .. } => Some(*generation),
+                _ => None,
+            })
+            .expect("accepted request");
+        let lifecycle: Vec<_> = trace
+            .iter()
+            .filter_map(|event| match event {
+                NavigationTrace::PlanApplied {
+                    generation, plan, ..
+                } if *generation == accepted => Some(("plan", plan.reason)),
+                NavigationTrace::TransitionStarted { generation, .. }
+                    if *generation == accepted =>
+                {
+                    Some(("started", ""))
+                }
+                NavigationTrace::FadeCompleted { generation, .. } if *generation == accepted => {
+                    Some(("completed", ""))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            lifecycle,
+            vec![
+                ("plan", "deadline fallback"),
+                ("started", ""),
+                ("completed", ""),
+            ]
+        );
         assert_ne!(engine.nav_gen, accepted, "late worker replies remain stale");
     }
 
@@ -7646,10 +9245,17 @@ mod tests {
         engine.manual_deadline = Some(now);
         engine.manual_action = Some(NavAction::TransitionToNext);
         engine.pending_nav = Some(PendingNav::Planned(controlled_manual_plan(
-            &engine, NavAction::TransitionToNext, now, 13)));
+            &engine,
+            NavAction::TransitionToNext,
+            now,
+            13,
+        )));
         engine.tick_pending_nav();
         assert_eq!(engine.active.as_ref().unwrap().playhead, 13);
-        assert_eq!(engine.last_manual_plan_diagnostic().unwrap().reason, "controlled reply");
+        assert_eq!(
+            engine.last_manual_plan_diagnostic().unwrap().reason,
+            "controlled reply"
+        );
     }
 
     #[test]
@@ -7678,10 +9284,14 @@ mod tests {
         for index in 2..=4 {
             engine.execute_jump(NavAction::JumpToNextIntro, None);
             assert_eq!(engine.current_index(), Some(index));
-            if index < 4 { wait_future(&mut engine); }
+            if index < 4 {
+                wait_future(&mut engine);
+            }
         }
         for _ in 0..200 {
-            if outgoing.upgrade().is_none() { return; }
+            if outgoing.upgrade().is_none() {
+                return;
+            }
             thread::sleep(Duration::from_millis(2));
         }
         panic!("outgoing PCM still held after interrupted fade");
@@ -7725,11 +9335,15 @@ mod tests {
             loop_playlist: false,
             ..EngineOptions::default()
         };
-        let mut engine = Engine::from_prepared(options, vec![
-            phase_test_track(0, 8, 16),
-            phase_test_track(1, 8, 16),
-            phase_test_track(2, 8, 16),
-        ]).expect("prepared history engine");
+        let mut engine = Engine::from_prepared(
+            options,
+            vec![
+                phase_test_track(0, 8, 16),
+                phase_test_track(1, 8, 16),
+                phase_test_track(2, 8, 16),
+            ],
+        )
+        .expect("prepared history engine");
         engine.set_realtime(true);
         engine.bar_frames = 2.0;
         engine.active.as_mut().expect("active").playhead = 16;
@@ -7742,28 +9356,47 @@ mod tests {
         engine.begin_nav(NavAction::TransitionToNext);
         let _to_b = work_rx.try_recv().expect("A to B request");
         let start = engine.active.as_ref().expect("A active").playhead;
-        reply_tx.send(controlled_manual_plan(
-            &engine, NavAction::TransitionToNext, start, 0,
-        )).expect("B reply");
+        reply_tx
+            .send(controlled_manual_plan(
+                &engine,
+                NavAction::TransitionToNext,
+                start,
+                0,
+            ))
+            .expect("B reply");
         engine.poll_nav_tempo();
         engine.tick_pending_nav();
         assert_eq!(engine.current_index(), Some(1));
         engine.render(&mut [0.0; 2]);
-        assert_eq!(engine.last_track.as_ref().map(|track| track.playlist_index), Some(0));
+        assert_eq!(
+            engine.last_track.as_ref().map(|track| track.playlist_index),
+            Some(0)
+        );
 
         wait_future(&mut engine);
-        assert_eq!(engine.next_track.as_ref().map(|track| track.playlist_index), Some(2));
+        assert_eq!(
+            engine.next_track.as_ref().map(|track| track.playlist_index),
+            Some(2)
+        );
 
         engine.begin_nav(NavAction::TransitionToNext);
         let _to_c = work_rx.try_recv().expect("B to C request");
         let start = engine.active.as_ref().expect("B active").playhead;
-        reply_tx.send(controlled_manual_plan(
-            &engine, NavAction::TransitionToNext, start, 0,
-        )).expect("C reply");
+        reply_tx
+            .send(controlled_manual_plan(
+                &engine,
+                NavAction::TransitionToNext,
+                start,
+                0,
+            ))
+            .expect("C reply");
         engine.poll_nav_tempo();
         engine.tick_pending_nav();
         assert_eq!(engine.current_index(), Some(2));
-        assert_eq!(engine.prev.as_ref().map(|deck| deck.track.playlist_index), Some(1));
+        assert_eq!(
+            engine.prev.as_ref().map(|deck| deck.track.playlist_index),
+            Some(1)
+        );
 
         let trace_rx = engine.enable_navigation_trace(8);
         engine.begin_nav(NavAction::TransitionToPrev);
@@ -7773,10 +9406,18 @@ mod tests {
         assert_eq!(previous_request.key.target_index, 0);
 
         engine.render(&mut [0.0; 2]);
-        assert_eq!(engine.last_track.as_ref().map(|track| track.playlist_index), Some(1));
-        reply_tx.send(build_manual_plan(previous_request)).expect("stale A reply");
+        assert_eq!(
+            engine.last_track.as_ref().map(|track| track.playlist_index),
+            Some(1)
+        );
+        reply_tx
+            .send(build_manual_plan(previous_request))
+            .expect("stale A reply");
         engine.poll_nav_tempo();
-        assert!(engine.pending_nav.is_none(), "the A reply must not match replacement history");
+        assert!(
+            engine.pending_nav.is_none(),
+            "the A reply must not match replacement history"
+        );
 
         let now = engine.active.as_ref().expect("C active").playhead;
         for _ in 0..=deadline.saturating_sub(now) {
@@ -7786,9 +9427,15 @@ mod tests {
             }
         }
 
-        assert!(engine.transition.is_none(), "history replacement must cancel the accepted rewind");
+        assert!(
+            engine.transition.is_none(),
+            "history replacement must cancel the accepted rewind"
+        );
         assert_eq!(engine.current_index(), Some(2));
-        assert_eq!(engine.last_track.as_ref().map(|track| track.playlist_index), Some(1));
+        assert_eq!(
+            engine.last_track.as_ref().map(|track| track.playlist_index),
+            Some(1)
+        );
         let trace: Vec<_> = trace_rx.try_iter().collect();
         assert!(trace.iter().any(|event| matches!(event,
             NavigationTrace::Accepted { generation, action: NavAction::TransitionToPrev, target_index: 0, .. }
@@ -7843,12 +9490,19 @@ mod tests {
         assert_eq!(engine.next_track_path().map(Path::to_path_buf), before_next);
 
         engine.render(&mut [0.0; 2]);
-        assert!(engine.transition.is_none(), "fixture must remain before automatic transition");
+        assert!(
+            engine.transition.is_none(),
+            "fixture must remain before automatic transition"
+        );
         assert_eq!(engine.current_index(), before_index);
         reply_tx.send(invalid).expect("delayed duplicate");
         engine.poll_nav_tempo();
         engine.tick_pending_nav();
-        assert_eq!(engine.current_index(), before_index, "a rejected operation must not acquire a late fallback");
+        assert_eq!(
+            engine.current_index(),
+            before_index,
+            "a rejected operation must not acquire a late fallback"
+        );
         assert_eq!(engine.next_track_path().map(Path::to_path_buf), before_next);
         assert!(!trace_rx.try_iter().any(|event| matches!(event,
             NavigationTrace::PlanApplied { generation: applied, .. } if applied == generation
@@ -7867,13 +9521,24 @@ mod tests {
         replacement.preview = false;
         let replacement_pcm = replacement.samples.clone();
         engine.apply_upgrade(replacement, None);
-        assert!(Arc::ptr_eq(&engine.active.as_ref().unwrap().track.samples, &replacement_pcm));
+        assert!(Arc::ptr_eq(
+            &engine.active.as_ref().unwrap().track.samples,
+            &replacement_pcm
+        ));
         assert_eq!(engine.manual_action, Some(NavAction::TransitionToNext));
-        assert_ne!(engine.nav_gen, accepted, "a reply for the old samples stays stale");
+        assert_ne!(
+            engine.nav_gen, accepted,
+            "a reply for the old samples stays stale"
+        );
         assert!(engine.pending_nav.is_none());
         assert!(engine.manual_deadline.is_some());
-        assert!(engine.manual_pending.as_ref().is_some_and(|demand| demand.generation == engine.nav_gen)
-            || engine.manual_in_flight);
+        assert!(
+            engine
+                .manual_pending
+                .as_ref()
+                .is_some_and(|demand| demand.generation == engine.nav_gen)
+                || engine.manual_in_flight
+        );
     }
 
     #[test]
@@ -7887,7 +9552,10 @@ mod tests {
         replacement.preview = false;
         let replacement_pcm = replacement.samples.clone();
         engine.apply_upgrade(replacement, None);
-        assert!(Arc::ptr_eq(&engine.next_track.as_ref().unwrap().samples, &replacement_pcm));
+        assert!(Arc::ptr_eq(
+            &engine.next_track.as_ref().unwrap().samples,
+            &replacement_pcm
+        ));
         assert_eq!(engine.manual_action, Some(NavAction::TransitionToNext));
         assert_ne!(engine.nav_gen, accepted);
         assert!(engine.pending_nav.is_none());
@@ -7899,19 +9567,30 @@ mod tests {
         engine.next_track.as_mut().unwrap().preview = true;
         let now = engine.active.as_ref().unwrap().playhead;
         engine.pending_nav = Some(PendingNav::Planned(controlled_manual_plan(
-            &engine, NavAction::TransitionToNext, now + 4, 7)));
+            &engine,
+            NavAction::TransitionToNext,
+            now + 4,
+            7,
+        )));
         let before = engine.nav_gen;
         let mut replacement = engine.next_track.as_ref().unwrap().clone();
         replacement.samples = Arc::new(Pcm::from(vec![0.1; replacement.samples.len()]));
         replacement.preview = false;
         let replacement_pcm = replacement.samples.clone();
         engine.apply_upgrade(replacement, None);
-        assert!(Arc::ptr_eq(&engine.next_track.as_ref().unwrap().samples, &replacement_pcm));
+        assert!(Arc::ptr_eq(
+            &engine.next_track.as_ref().unwrap().samples,
+            &replacement_pcm
+        ));
         assert!(engine.pending_nav.is_none());
         assert_ne!(engine.nav_gen, before);
 
         engine.pending_nav = Some(PendingNav::Planned(controlled_manual_plan(
-            &engine, NavAction::TransitionToNext, now + 4, 7)));
+            &engine,
+            NavAction::TransitionToNext,
+            now + 4,
+            7,
+        )));
         assert!(engine.revoke_next().is_some());
         assert!(engine.pending_nav.is_none());
         engine.stop();
@@ -7932,7 +9611,10 @@ mod tests {
         assert!(!engine.manual_in_flight);
         engine.tick_pending_nav();
         assert!(engine.transition.is_some());
-        assert_eq!(engine.last_manual_plan_diagnostic().unwrap().reason, "deadline fallback");
+        assert_eq!(
+            engine.last_manual_plan_diagnostic().unwrap().reason,
+            "deadline fallback"
+        );
     }
 
     #[test]
@@ -8004,7 +9686,10 @@ mod tests {
                 target.samples = Arc::new(Pcm::from(vec![0.0; target.samples.len()]));
             }
 
-            assert_eq!(engine.nav_gen, generation, "replacement did not cancel navigation");
+            assert_eq!(
+                engine.nav_gen, generation,
+                "replacement did not cancel navigation"
+            );
             reply_tx.send(reply).expect("identity-mismatched reply");
             engine.poll_nav_tempo();
             engine.tick_pending_nav();
@@ -8078,7 +9763,11 @@ mod tests {
         engine.next_track.as_mut().unwrap().samples = Arc::new(target);
         let now = engine.active.as_ref().unwrap().playhead;
         engine.pending_nav = Some(PendingNav::Planned(controlled_manual_plan(
-            &engine, NavAction::TransitionToNext, now, 19)));
+            &engine,
+            NavAction::TransitionToNext,
+            now,
+            19,
+        )));
         engine.tick_pending_nav();
         assert_eq!(engine.active.as_ref().unwrap().playhead, 19);
         assert_eq!(engine.render_one_frame(), expected);
@@ -8148,7 +9837,9 @@ mod natural_handoff_tests {
         let mut engine = Engine::from_prepared(handoff_options(), vec![first]).unwrap();
         engine.poll_events();
         engine.set_realtime(true);
-        let token = engine.begin_future_update().expect("future update in track body");
+        let token = engine
+            .begin_future_update()
+            .expect("future update in track body");
         let (replacement, messages) = controlled_replacement();
         drop(engine.commit_future_update(token, replacement));
         (engine, messages)
@@ -8194,9 +9885,15 @@ mod natural_handoff_tests {
         engine.poll_events();
         render_frames(&mut engine, 2 * BAR);
         engine.request_nav(NavAction::TransitionToNext);
-        assert_eq!(next_transition(&mut engine), (paths[1].clone(), Some(NavAction::TransitionToNext)));
-        assert_eq!(next_transition(&mut engine), (paths[2].clone(), None),
-            "the following outro transition was not requested");
+        assert_eq!(
+            next_transition(&mut engine),
+            (paths[1].clone(), Some(NavAction::TransitionToNext))
+        );
+        assert_eq!(
+            next_transition(&mut engine),
+            (paths[2].clone(), None),
+            "the following outro transition was not requested"
+        );
     }
 
     #[test]
@@ -8217,7 +9914,9 @@ mod natural_handoff_tests {
                 if resolution == "append" {
                     render_frames(&mut engine, release_at);
                 }
-                let token = engine.begin_future_update().expect("future update accepted");
+                let token = engine
+                    .begin_future_update()
+                    .expect("future update accepted");
                 if resolution != "append" {
                     render_frames(&mut engine, release_at);
                 }
@@ -8228,21 +9927,34 @@ mod natural_handoff_tests {
                 } else {
                     let (replacement, messages) = controlled_replacement();
                     drop(engine.commit_future_update(token, replacement));
-                    messages.send(LoaderMsg::Ready(handoff_track(1, 24, 16), None)).unwrap();
+                    messages
+                        .send(LoaderMsg::Ready(handoff_track(1, 24, 16), None))
+                        .unwrap();
                     Some(messages)
                 };
                 engine.poll_events();
                 assert_eq!(engine.ready_ahead(), 1, "{resolution}: successor ready");
                 let (frames, events) = render_until_event(&mut engine, BAR);
                 let playhead = release_at + frames - 1;
-                assert!(events.iter().any(|event| matches!(event, EngineEvent::TransitionStarted { .. })),
-                    "{resolution}: missing transition: {events:?}");
-                assert_eq!(playhead, expected_start,
-                    "{resolution}: crossfade must wait for the next outro bar line");
+                assert!(
+                    events
+                        .iter()
+                        .any(|event| matches!(event, EngineEvent::TransitionStarted { .. })),
+                    "{resolution}: missing transition: {events:?}"
+                );
+                assert_eq!(
+                    playhead, expected_start,
+                    "{resolution}: crossfade must wait for the next outro bar line"
+                );
                 let transition = engine.transition.as_ref().expect("crossfade active");
-                assert!(!transition.simple, "{resolution}: remaining bars support the full plan");
-                assert_eq!(transition.fade_out_end, expected_fade_end,
-                    "{resolution}: plan must retain the full fade pair within the remaining outro");
+                assert!(
+                    !transition.simple,
+                    "{resolution}: remaining bars support the full plan"
+                );
+                assert_eq!(
+                    transition.fade_out_end, expected_fade_end,
+                    "{resolution}: plan must retain the full fade pair within the remaining outro"
+                );
                 drop(messages);
             }
         }
@@ -8263,7 +9975,9 @@ mod natural_handoff_tests {
             if resolution == "append" {
                 render_frames(&mut engine, release_at);
             }
-            let token = engine.begin_future_update().expect("future update accepted");
+            let token = engine
+                .begin_future_update()
+                .expect("future update accepted");
             if resolution != "append" {
                 render_frames(&mut engine, release_at);
             }
@@ -8274,17 +9988,31 @@ mod natural_handoff_tests {
             } else {
                 let (replacement, messages) = controlled_replacement();
                 drop(engine.commit_future_update(token, replacement));
-                messages.send(LoaderMsg::Ready(handoff_track(1, 24, 16), None)).unwrap();
+                messages
+                    .send(LoaderMsg::Ready(handoff_track(1, 24, 16), None))
+                    .unwrap();
                 Some(messages)
             };
             engine.poll_events();
             assert_eq!(engine.ready_ahead(), 1, "{resolution}: successor ready");
             let (frames, events) = render_until_event(&mut engine, 2 * BAR);
-            assert_eq!(release_at + frames, 24 * BAR, "{resolution}: solo handoff at EOF");
-            assert!(events.iter().any(|event| matches!(event, EngineEvent::TrackStarted { index: 1, .. })),
-                "{resolution}: missing solo start: {events:?}");
-            assert!(!events.iter().any(|event| matches!(event, EngineEvent::TransitionStarted { .. })),
-                "{resolution}: unexpected transition: {events:?}");
+            assert_eq!(
+                release_at + frames,
+                24 * BAR,
+                "{resolution}: solo handoff at EOF"
+            );
+            assert!(
+                events
+                    .iter()
+                    .any(|event| matches!(event, EngineEvent::TrackStarted { index: 1, .. })),
+                "{resolution}: missing solo start: {events:?}"
+            );
+            assert!(
+                !events
+                    .iter()
+                    .any(|event| matches!(event, EngineEvent::TransitionStarted { .. })),
+                "{resolution}: unexpected transition: {events:?}"
+            );
             drop(messages);
         }
     }
@@ -8295,8 +10023,7 @@ mod natural_handoff_tests {
             ("gap", 24 * BAR, 24 * BAR - 1),
             ("last A frame", 24 * BAR - 1, 24 * BAR),
         ] {
-            let (mut engine, messages) =
-                engine_with_controlled_future(handoff_track(0, 8, 16));
+            let (mut engine, messages) = engine_with_controlled_future(handoff_track(0, 8, 16));
 
             render_frames(&mut engine, release_at);
             assert_eq!(
@@ -8310,14 +10037,17 @@ mod natural_handoff_tests {
                 .expect("supply B");
             engine.poll_events();
             let (_, started) = render_until_event(&mut engine, 10);
-            assert!(started.iter().any(|event| matches!(
-                event,
-                EngineEvent::TrackStarted {
-                    index: 1,
-                    entry_frame_out: 0,
-                    ..
-                }
-            )), "{name}: {started:?}");
+            assert!(
+                started.iter().any(|event| matches!(
+                    event,
+                    EngineEvent::TrackStarted {
+                        index: 1,
+                        entry_frame_out: 0,
+                        ..
+                    }
+                )),
+                "{name}: {started:?}"
+            );
 
             let readout = engine.frames_until_transition();
             let b_playhead_start = engine.active.as_ref().expect("B active").playhead;
@@ -8369,23 +10099,43 @@ mod natural_handoff_tests {
         old_phase_sender: Option<SyncSender<(u64, u64, u64)>>,
     ) {
         assert_eq!(engine.current_index(), Some(1));
-        assert_eq!(engine.next_track.as_ref().map(|track| track.playlist_index), Some(1));
+        assert_eq!(
+            engine.next_track.as_ref().map(|track| track.playlist_index),
+            Some(1)
+        );
         if let Some(sender) = old_phase_sender {
             assert!(
-                matches!(sender.try_send((0, 7, 0)), Err(TrySendError::Disconnected(_))),
+                matches!(
+                    sender.try_send((0, 7, 0)),
+                    Err(TrySendError::Disconnected(_))
+                ),
                 "A-to-B receiver survived B start"
             );
         }
 
-        assert!(engine.phase_align_ready.is_none(), "old phase result survived B start");
-        assert!(engine.phase_align_rx.is_some(), "B-to-C phase worker was not scheduled");
-        let b_outro = engine.active.as_ref().expect("B active").track.outro_start_out;
+        assert!(
+            engine.phase_align_ready.is_none(),
+            "old phase result survived B start"
+        );
+        assert!(
+            engine.phase_align_rx.is_some(),
+            "B-to-C phase worker was not scheduled"
+        );
+        let b_outro = engine
+            .active
+            .as_ref()
+            .expect("B active")
+            .track
+            .outro_start_out;
         let result = loop {
             engine.poll_phase_align();
             if let Some(result) = engine.phase_align_ready {
                 break result;
             }
-            assert!(engine.phase_align_rx.is_some(), "B-to-C phase worker disconnected");
+            assert!(
+                engine.phase_align_rx.is_some(),
+                "B-to-C phase worker disconnected"
+            );
             thread::yield_now();
         };
         assert_eq!(result.0, b_outro, "B-to-C worker must use B's outro");
@@ -8412,7 +10162,11 @@ mod natural_handoff_tests {
     #[test]
     fn natural_handoff_discards_a_ready_phase_result_before_starting_b_to_c() {
         let mut engine = engine_finishing_a_with_b_and_c();
-        let b_outro = engine.next_track.as_ref().expect("B queued").outro_start_out;
+        let b_outro = engine
+            .next_track
+            .as_ref()
+            .expect("B queued")
+            .outro_start_out;
         engine.phase_align_ready = Some((b_outro, 7, 0));
 
         assert_eq!(engine.render(&mut [0.0; 2]), 1);
@@ -8492,7 +10246,9 @@ mod natural_handoff_tests {
             let mut s = vec![0.0f32; frames * 2];
             for f in 0..frames {
                 let t = (f % beat) as f32 / sr as f32;
-                let k = (-t * 28.0).exp() * (2.0 * std::f32::consts::PI * (60.0 + seed) * t).sin() * 0.6;
+                let k = (-t * 28.0).exp()
+                    * (2.0 * std::f32::consts::PI * (60.0 + seed) * t).sin()
+                    * 0.6;
                 s[f * 2] = k;
                 s[f * 2 + 1] = k;
             }
@@ -8504,7 +10260,14 @@ mod natural_handoff_tests {
         let nominal = sr as u64 * 2;
         let outro_end = prev_start + 3000;
         let got = align_next_entry_with_phase_hypotheses(
-            &prev, prev_start, &next, nominal, prev_start, outro_end, sr, beat_frames,
+            &prev,
+            prev_start,
+            &next,
+            nominal,
+            prev_start,
+            outro_end,
+            sr,
+            beat_frames,
         );
         let mut nominals = vec![nominal];
         if (prev_start as i64 - outro_end as i64).abs() >= 48 {
@@ -8518,7 +10281,8 @@ mod natural_handoff_tests {
                     continue;
                 }
                 let cand = base + (f64::from(bo) * beat_frames).round() as u64;
-                let (e, s, n) = align_next_entry_scored(&prev, prev_start, &next, cand, sr, beat_frames);
+                let (e, s, n) =
+                    align_next_entry_scored(&prev, prev_start, &next, cand, sr, beat_frames);
                 if s > best_s + 0.02 {
                     best_e = e;
                     best_s = s;

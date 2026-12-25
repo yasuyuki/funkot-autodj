@@ -12,7 +12,10 @@ fn reply_is_current_all_u64_bool() {
     let identity_matches: bool = kani::any();
     let current = reply_is_current(generation, current_generation, identity_matches);
 
-    assert_eq!(current, generation == current_generation && identity_matches);
+    assert_eq!(
+        current,
+        generation == current_generation && identity_matches
+    );
 
     kani::cover!(current);
     kani::cover!(generation != current_generation && !current);
@@ -57,7 +60,8 @@ fn tick_decision_all_facts() {
     }
     if let (Some(playhead), Some(plan), Some(deadline)) = (active_playhead, plan, deadline) {
         if reply_is_current(plan.generation, current_generation, plan.identity_matches)
-            && playhead > plan.start && playhead < deadline.frame
+            && playhead > plan.start
+            && playhead < deadline.frame
         {
             assert_eq!(decision, TickDecision::Replan);
         }
@@ -105,11 +109,8 @@ fn tick_decision_all_facts() {
             panic!("drop requires a plan");
         };
         assert!(
-            !reply_is_current(
-                plan.generation,
-                current_generation,
-                plan.identity_matches,
-            ) || active_playhead.is_none()
+            !reply_is_current(plan.generation, current_generation, plan.identity_matches,)
+                || active_playhead.is_none()
         );
     }
 

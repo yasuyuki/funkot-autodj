@@ -61,9 +61,7 @@ pub(crate) const OUTRO_LEAD_BARS: u32 = 16;
 
 pub(crate) fn outro_trigger_bars(structure_bars: u32, intro_bars: u32, track_bars: u32) -> u32 {
     let room = track_bars.saturating_sub(intro_bars);
-    structure_bars
-        .saturating_add(OUTRO_LEAD_BARS)
-        .min(room)
+    structure_bars.saturating_add(OUTRO_LEAD_BARS).min(room)
 }
 
 #[derive(Clone, Copy)]
@@ -75,7 +73,10 @@ pub(crate) struct FrameAdmission {
     pub(crate) fade_out_end: u64,
 }
 
-#[allow(clippy::too_many_arguments, reason = "the proof drives every input independently")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the proof drives every input independently"
+)]
 pub(crate) fn admit_frames(
     prev_frames: u64,
     target_frames: u64,
@@ -113,6 +114,11 @@ pub(crate) fn admit_frames(
     {
         return None;
     }
-    Some(FrameAdmission { prev_start, entry, fade_in_end, fade_out_start, fade_out_end })
+    Some(FrameAdmission {
+        prev_start,
+        entry,
+        fade_in_end,
+        fade_out_start,
+        fade_out_end,
+    })
 }
-

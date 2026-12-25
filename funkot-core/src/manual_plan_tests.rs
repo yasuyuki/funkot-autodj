@@ -10,19 +10,33 @@ fn track_at(index: usize, bpm: f64, sr: u32) -> PreparedTrack {
     let frames = audio.frames;
     let outro = frames - (16.0 * sr as f64 * 60.0 / bpm * 4.0).round() as u64;
     PreparedTrack {
-        path: PathBuf::from(format!("manual-{index}.wav")), playlist_index: index,
-        samples: Arc::new(crate::pcm::Pcm::from(audio.samples)), frames, first_downbeat_out: 0,
-        outro_start_out: outro, outro_end_anchored_out: outro,
-        intro_bars: 16, outro_bars: 16, gain_linear: 1.0, preview: false, head_only: false,
+        path: PathBuf::from(format!("manual-{index}.wav")),
+        playlist_index: index,
+        samples: Arc::new(crate::pcm::Pcm::from(audio.samples)),
+        frames,
+        first_downbeat_out: 0,
+        outro_start_out: outro,
+        outro_end_anchored_out: outro,
+        intro_bars: 16,
+        outro_bars: 16,
+        gain_linear: 1.0,
+        preview: false,
+        head_only: false,
     }
 }
 
 fn request(active: &PreparedTrack, next: &PreparedTrack, start: u64, fade: u32) -> ManualRequest {
     ManualRequest {
-        generation: 1, key: manual_key(NavAction::TransitionToNext, active, next),
-        playhead: start, deadline: u64::MAX,
-        active: Arc::clone(&active.samples), target: Arc::clone(&next.samples),
-        bar_frames: 58_800.0, sample_rate: 44_100, target_bpm: 180.0, fade_bars: fade,
+        generation: 1,
+        key: manual_key(NavAction::TransitionToNext, active, next),
+        playhead: start,
+        deadline: u64::MAX,
+        active: Arc::clone(&active.samples),
+        target: Arc::clone(&next.samples),
+        bar_frames: 58_800.0,
+        sample_rate: 44_100,
+        target_bpm: 180.0,
+        fade_bars: fade,
     }
 }
 
@@ -95,7 +109,10 @@ fn manual_plan_rejects_bad_marker_and_does_not_bridge_a_break() {
     let recovered = build_manual_plan(request(&active, &next, earliest, 4));
     assert!(!recovered.simple, "{}", recovered.reason);
     assert_eq!(recovered.reason, "beat sync: structural identity unknown");
-    assert_eq!(recovered.start, earliest, "beat fallback must not snap a new bar origin");
+    assert_eq!(
+        recovered.start, earliest,
+        "beat fallback must not snap a new bar origin"
+    );
     assert_eq!(recovered.fade_in_end, 4 * 58_800);
     assert_eq!(recovered.fade_out_start, 4 * 58_800);
     assert_eq!(recovered.fade_out_end, 8 * 58_800);
@@ -103,7 +120,8 @@ fn manual_plan_rejects_bad_marker_and_does_not_bridge_a_break() {
     assert!(recovered.entry + recovered.fade_out_end <= next.frames);
 
     let mut overlap_break = track(2, 180.0);
-    Arc::make_mut(&mut overlap_break.samples).edit(|s| s[10 * 58_800 * 2..11 * 58_800 * 2].fill(0.0));
+    Arc::make_mut(&mut overlap_break.samples)
+        .edit(|s| s[10 * 58_800 * 2..11 * 58_800 * 2].fill(0.0));
     let delayed = build_manual_plan(request(&overlap_break, &next, 8 * 58_800, 4));
     assert!(!delayed.simple, "{}", delayed.reason);
     assert_eq!(delayed.start, 11 * 58_800);
@@ -111,8 +129,10 @@ fn manual_plan_rejects_bad_marker_and_does_not_bridge_a_break() {
     for bpm in [90.0, 120.0] {
         let mut excursion = active.clone();
         let different_tempo = synth_track(bpm, 4, 0, 0, 44_100);
-        Arc::make_mut(&mut excursion.samples).edit(|s| s[10 * 58_800 * 2..14 * 58_800 * 2]
-            .copy_from_slice(&different_tempo.samples[..4 * 58_800 * 2]));
+        Arc::make_mut(&mut excursion.samples).edit(|s| {
+            s[10 * 58_800 * 2..14 * 58_800 * 2]
+                .copy_from_slice(&different_tempo.samples[..4 * 58_800 * 2])
+        });
         let mut req = request(&excursion, &next, 8 * 58_800, 4);
         req.deadline = 12 * 58_800;
         let rejected = build_manual_plan(req);
@@ -125,7 +145,6 @@ fn manual_plan_rejects_bad_marker_and_does_not_bridge_a_break() {
     let rejected = build_manual_plan(request(&active, &broken_target, earliest, 4));
     assert!(!rejected.simple, "{}", rejected.reason);
 }
-
 
 #[test]
 fn manual_plan_uses_simple_fade_when_no_safe_overlap_precedes_deadline() {
@@ -157,33 +176,43 @@ fn manual_plan_beat_syncs_target_after_a_historical_break() {
     assert!(!plan.simple, "{}", plan.reason);
     assert_eq!(plan.reason, "beat sync: target structural identity unknown");
     assert_eq!(plan.start, 8 * 58_800);
-    assert!(plan.entry > 40 * 58_800, "entry must use the prepared overlap, not the head");
+    assert!(
+        plan.entry > 40 * 58_800,
+        "entry must use the prepared overlap, not the head"
+    );
 
     let mut broken_active = active.clone();
     Arc::make_mut(&mut broken_active.samples).edit(|s| s[2 * 58_800 * 2..3 * 58_800 * 2].fill(0.0));
     let both_unknown = build_manual_plan(request(&broken_active, &next, 4 * 58_800 + 100, 4));
     assert!(!both_unknown.simple, "{}", both_unknown.reason);
-    assert_eq!(both_unknown.reason, "beat sync: both structural identities unknown");
+    assert_eq!(
+        both_unknown.reason,
+        "beat sync: both structural identities unknown"
+    );
 
     let mut active_overlap_break = active.clone();
-    Arc::make_mut(&mut active_overlap_break.samples).edit(|s| s[10 * 58_800 * 2..11 * 58_800 * 2].fill(0.0));
+    Arc::make_mut(&mut active_overlap_break.samples)
+        .edit(|s| s[10 * 58_800 * 2..11 * 58_800 * 2].fill(0.0));
     let delayed = build_manual_plan(request(&active_overlap_break, &next, 8 * 58_800, 4));
     assert!(!delayed.simple, "{}", delayed.reason);
     assert_eq!(delayed.start, 11 * 58_800);
 
     let mut overlap_break = next.clone();
-    Arc::make_mut(&mut overlap_break.samples).edit(|s| s[50 * 58_800 * 2..51 * 58_800 * 2].fill(0.0));
+    Arc::make_mut(&mut overlap_break.samples)
+        .edit(|s| s[50 * 58_800 * 2..51 * 58_800 * 2].fill(0.0));
     let rejected = build_manual_plan(request(&active, &overlap_break, 4 * 58_800 + 100, 4));
     assert!(!rejected.simple, "{}", rejected.reason);
     assert!(rejected.entry > next.first_downbeat_out);
     let mut slow_overlap = next.clone();
     let slow = synth_track(90.0, 2, 0, 0, 44_100);
-    Arc::make_mut(&mut slow_overlap.samples).edit(|s| s[50 * 58_800 * 2..54 * 58_800 * 2]
-        .copy_from_slice(&slow.samples));
+    Arc::make_mut(&mut slow_overlap.samples)
+        .edit(|s| s[50 * 58_800 * 2..54 * 58_800 * 2].copy_from_slice(&slow.samples));
     let rejected = build_manual_plan(request(&active, &slow_overlap, 4 * 58_800 + 100, 4));
     assert!(rejected.simple);
-    assert!(rejected.entry >= next.first_downbeat_out,
-        "unsafe target must retain the analyzed entry");
+    assert!(
+        rejected.entry >= next.first_downbeat_out,
+        "unsafe target must retain the analyzed entry"
+    );
 }
 
 #[test]
@@ -218,7 +247,14 @@ fn manual_plan_preserves_rounded_boundaries_at_198_bpm() {
             req.target_bpm = 198.0;
             let plan = build_manual_plan(req);
             assert!(!plan.simple, "{sr}/{offset}: {}", plan.reason);
-            assert_eq!(plan.start, if offset <= 0 { boundary } else { (8.0 * bar).round() as u64 });
+            assert_eq!(
+                plan.start,
+                if offset <= 0 {
+                    boundary
+                } else {
+                    (8.0 * bar).round() as u64
+                }
+            );
         }
     }
 }
@@ -226,20 +262,34 @@ fn manual_plan_preserves_rounded_boundaries_at_198_bpm() {
 #[test]
 fn aborting_restart_does_not_release_a_shared_loader_permit() {
     let mut engine = Engine::from_prepared(
-        EngineOptions { rate: 1.0, ..EngineOptions::default() },
+        EngineOptions {
+            rate: 1.0,
+            ..EngineOptions::default()
+        },
         vec![track(0, 180.0), track(1, 180.0)],
-    ).unwrap();
+    )
+    .unwrap();
     let (tx, rx) = mpsc::sync_channel(3);
     engine.permit_tx = Some(tx);
-    let restart = engine.manual_simple_plan(NavAction::RestartCurrent, "test restart").unwrap();
+    let restart = engine
+        .manual_simple_plan(NavAction::RestartCurrent, "test restart")
+        .unwrap();
     engine.commit_manual_plan(restart);
     engine.abort_active_transition();
     assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
-    let next = engine.manual_simple_plan(NavAction::TransitionToNext, "test next").unwrap();
+    let next = engine
+        .manual_simple_plan(NavAction::TransitionToNext, "test next")
+        .unwrap();
     engine.commit_manual_plan(next);
-    assert!(rx.try_recv().is_ok(), "first distinct previous deck arms the third permit");
+    assert!(
+        rx.try_recv().is_ok(),
+        "first distinct previous deck arms the third permit"
+    );
     engine.abort_active_transition();
-    assert!(rx.try_recv().is_ok(), "aborted distinct previous deck releases its permit");
+    assert!(
+        rx.try_recv().is_ok(),
+        "aborted distinct previous deck releases its permit"
+    );
     assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
 }
 
@@ -253,8 +303,13 @@ fn real_worker_correction_reaches_realtime_output_at_exact_sample() {
         delayed.extend_from_slice(&next.samples.to_vec());
         next.samples = Arc::new(crate::pcm::Pcm::from(delayed));
         next.frames = (next.samples.len() / 2) as u64;
-        let options = EngineOptions { rate: 1.0, output_sample_rate: sr, ..EngineOptions::default() };
-        let mut engine = Engine::from_prepared(options.clone(), vec![active.clone(), next.clone()]).unwrap();
+        let options = EngineOptions {
+            rate: 1.0,
+            output_sample_rate: sr,
+            ..EngineOptions::default()
+        };
+        let mut engine =
+            Engine::from_prepared(options.clone(), vec![active.clone(), next.clone()]).unwrap();
         engine.set_realtime(true);
         let (delivery_tx, delivery_rx) = mpsc::sync_channel(1);
         let real_rx = std::mem::replace(&mut engine.manual_rx, delivery_rx);
@@ -279,7 +334,8 @@ fn real_worker_correction_reaches_realtime_output_at_exact_sample() {
         engine.render(&mut [0.0; 2]);
         assert!(engine.transition.is_none(), "cannot apply one sample early");
 
-        let mut reference = Engine::from_prepared(options.clone(), vec![active.clone(), next.clone()]).unwrap();
+        let mut reference =
+            Engine::from_prepared(options.clone(), vec![active.clone(), next.clone()]).unwrap();
         reference.set_realtime(true);
         reference.nav_gen = plan.generation;
         reference.active.as_mut().unwrap().playhead = plan.start;
@@ -293,14 +349,25 @@ fn real_worker_correction_reaches_realtime_output_at_exact_sample() {
         nominal.commit_manual_plan(nominal_plan);
 
         let mut actual_out = vec![0.0; 4096];
-        for chunk in actual_out.chunks_mut(514) { engine.render(chunk); }
+        for chunk in actual_out.chunks_mut(514) {
+            engine.render(chunk);
+        }
         let mut expected = vec![0.0; actual_out.len()];
         let mut uncorrected = expected.clone();
         reference.render(&mut expected);
         nominal.render(&mut uncorrected);
-        assert_eq!(actual_out, expected, "chunk-independent real result at {sr}");
-        assert_ne!(actual_out, uncorrected, "nominal entry must change the samples");
-        assert_eq!(engine.last_manual_plan_diagnostic().unwrap().start, plan.start);
+        assert_eq!(
+            actual_out, expected,
+            "chunk-independent real result at {sr}"
+        );
+        assert_ne!(
+            actual_out, uncorrected,
+            "nominal entry must change the samples"
+        );
+        assert_eq!(
+            engine.last_manual_plan_diagnostic().unwrap().start,
+            plan.start
+        );
         proxy.join().unwrap();
     }
 }
@@ -315,9 +382,14 @@ fn engine_adopts_deadline_limited_one_bar_plan_at_its_exact_deadline() {
     next.path = PathBuf::from("deadline-next.wav");
     next.playlist_index = 1;
     let mut engine = Engine::from_prepared(
-        EngineOptions { rate: 1.0, output_sample_rate: 44_100, ..EngineOptions::default() },
+        EngineOptions {
+            rate: 1.0,
+            output_sample_rate: 44_100,
+            ..EngineOptions::default()
+        },
         vec![active, next],
-    ).unwrap();
+    )
+    .unwrap();
     engine.active.as_mut().unwrap().playhead = 3 * bar + 1;
     engine.begin_nav(NavAction::TransitionToNext);
     let start = match engine.pending_nav.as_ref() {
@@ -331,7 +403,9 @@ fn engine_adopts_deadline_limited_one_bar_plan_at_its_exact_deadline() {
     assert_eq!(engine.manual_deadline, Some(start));
     engine.active.as_mut().unwrap().playhead = start;
     assert_eq!(engine.render(&mut [0.0; 2]), 1);
-    let diagnostic = engine.last_manual_plan_diagnostic().expect("adopted plan diagnostic");
+    let diagnostic = engine
+        .last_manual_plan_diagnostic()
+        .expect("adopted plan diagnostic");
     assert_eq!(diagnostic.reason, "bar sync: deadline limited");
     assert_eq!(diagnostic.start, start);
 }
@@ -346,7 +420,11 @@ fn manual_syncopated_groove_keeps_structural_four_bar_plan() {
     next.path = PathBuf::from("syncopated-next.wav");
     next.playlist_index = 1;
     let plan = build_manual_plan(request(&active, &next, 4 * 58_800, 4));
-    assert!(!plan.simple, "syncopated structural groove rejected: {}", plan.reason);
+    assert!(
+        !plan.simple,
+        "syncopated structural groove rejected: {}",
+        plan.reason
+    );
     assert_eq!(plan.reason, "four-bar sync");
     assert_eq!(plan.start, 4 * 58_800);
     assert_eq!(plan.fade_in_end, 4 * 58_800);
@@ -368,11 +446,21 @@ fn manual_plan_shortens_a_sparse_target_overlap_before_simple_fade() {
     Arc::make_mut(&mut target.samples).edit(|s| s[50 * bar * 2..51 * bar * 2].fill(0.0));
 
     assert!(crate::analysis::local_sync_span(
-        &target.samples, 48 * bar as u64, 56 * bar as u64, 44_100, 180.0,
-    ).is_none());
+        &target.samples,
+        48 * bar as u64,
+        56 * bar as u64,
+        44_100,
+        180.0,
+    )
+    .is_none());
     assert!(crate::analysis::local_sync_span(
-        &target.samples, 52 * bar as u64, 56 * bar as u64, 44_100, 180.0,
-    ).is_some());
+        &target.samples,
+        52 * bar as u64,
+        56 * bar as u64,
+        44_100,
+        180.0,
+    )
+    .is_some());
 
     let mut req = request(&active, &target, 4 * bar as u64 + 100, 4);
     req.deadline = 8 * bar as u64;

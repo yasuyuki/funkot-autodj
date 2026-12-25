@@ -1,4 +1,3 @@
-
 use std::ffi::{c_char, CStr, CString};
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -333,9 +332,9 @@ fn count_params(params: &str) -> usize {
 }
 
 fn extract_braced_body<'a>(text: &'a str, marker: &str) -> &'a str {
-    let start = text
-        .find(marker)
-        .unwrap_or_else(|| panic!("missing `{marker}` while checking funkot-core/src/ffi.rs vs include/funkot.h"));
+    let start = text.find(marker).unwrap_or_else(|| {
+        panic!("missing `{marker}` while checking funkot-core/src/ffi.rs vs include/funkot.h")
+    });
     let after = &text[start + marker.len()..];
     let open = after
         .find('{')

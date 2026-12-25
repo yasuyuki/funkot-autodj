@@ -2,8 +2,7 @@ use std::path::PathBuf;
 
 use crate::analysis::{
     analyze, analyze_local_tempo, outro_trigger_bars, reconcile_intro_outro,
-    reconcile_intro_outro_for_track_bars,
-    refine_kick_marker, SectionEstimate,
+    reconcile_intro_outro_for_track_bars, refine_kick_marker, SectionEstimate,
 };
 use crate::cache::{self, get_cached_or_provisional, get_or_analyze};
 use crate::decode::AudioBuffer;
@@ -81,11 +80,15 @@ fn local_tempo_rejects_slow_and_empty_material() {
     for bpm in [90.0, 120.0, 140.0, 150.0] {
         let buf = synth_track(bpm, 8, 8, 8, sr);
         let local = analyze_local_tempo(&buf.samples, 6 * sr as u64, sr, 180.0);
-        assert!(!local.is_some_and(|t| t.in_transition_range),
-            "slow source {bpm} accepted: {local:?}");
+        assert!(
+            !local.is_some_and(|t| t.in_transition_range),
+            "slow source {bpm} accepted: {local:?}"
+        );
     }
-    assert!(!analyze_local_tempo(&vec![0.0; sr as usize * 16], 4 * sr as u64, sr, 180.0)
-        .is_some_and(|t| t.in_transition_range));
+    assert!(
+        !analyze_local_tempo(&vec![0.0; sr as usize * 16], 4 * sr as u64, sr, 180.0)
+            .is_some_and(|t| t.in_transition_range)
+    );
 }
 
 #[test]
@@ -95,7 +98,10 @@ fn local_sync_span_covers_future_break_and_tempo_excursion() {
         let buf = synth_track(180.0, 16, 16, 16, sr);
         let start = 4 * sr as u64;
         let end = 16 * sr as u64;
-        assert!(local_sync_span(&buf.samples, start, end, sr, 180.0).is_some(), "normal span {sr}");
+        assert!(
+            local_sync_span(&buf.samples, start, end, sr, 180.0).is_some(),
+            "normal span {sr}"
+        );
         assert!(local_grid_continuous(&buf.samples, 0, end, sr, 180.0));
         let mut broken = buf.samples.clone();
         broken[10 * sr as usize * 2..11 * sr as usize * 2].fill(0.0);
@@ -113,22 +119,31 @@ fn local_sync_span_covers_future_break_and_tempo_excursion() {
 fn local_tempo_normal_and_band_edges() {
     for sr in [44_100, 48_000] {
         for (bpm, target, in_band) in [
-            (180.0, 180.0, true), (198.0, 198.0, true),
-            (174.0, 180.0, true), (186.0, 180.0, true),
-            (169.0, 180.0, false), (191.0, 180.0, false),
+            (180.0, 180.0, true),
+            (198.0, 198.0, true),
+            (174.0, 180.0, true),
+            (186.0, 180.0, true),
+            (169.0, 180.0, false),
+            (191.0, 180.0, false),
         ] {
             let buf = synth_track(bpm, 8, 0, 0, sr);
             let local = analyze_local_tempo(&buf.samples, 4 * sr as u64, sr, target);
             if in_band {
-                assert!(local.is_some_and(|t| (t.bpm - bpm).abs() < 2.0),
-                    "{sr}Hz {bpm}/{target}: {local:?}");
+                assert!(
+                    local.is_some_and(|t| (t.bpm - bpm).abs() < 2.0),
+                    "{sr}Hz {bpm}/{target}: {local:?}"
+                );
             } else {
-                assert!(!local.is_some_and(|t| t.in_transition_range),
-                    "out-of-band pulse accepted at {sr}Hz {bpm}/{target}: {local:?}");
+                assert!(
+                    !local.is_some_and(|t| t.in_transition_range),
+                    "out-of-band pulse accepted at {sr}Hz {bpm}/{target}: {local:?}"
+                );
             }
             if bpm == 180.0 {
-                assert!(local.is_some_and(|t| t.in_transition_range),
-                    "180 BPM positive rejected at {sr}Hz: {local:?}");
+                assert!(
+                    local.is_some_and(|t| t.in_transition_range),
+                    "180 BPM positive rejected at {sr}Hz: {local:?}"
+                );
             }
         }
     }
@@ -142,10 +157,15 @@ fn local_tempo_sparse_hits_and_half_time_are_not_sync_evidence() {
     for spacing in [2, 4, 16] {
         let mut samples = pulse.samples.clone();
         for (i, frame) in samples.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-            if !(i / beat).is_multiple_of(spacing) { frame.fill(0.0); }
+            if !(i / beat).is_multiple_of(spacing) {
+                frame.fill(0.0);
+            }
         }
         let t = analyze_local_tempo(&samples, 4 * sr as u64, sr, 180.0);
-        assert!(!t.is_some_and(|t| t.in_transition_range), "spacing {spacing}: {t:?}");
+        assert!(
+            !t.is_some_and(|t| t.in_transition_range),
+            "spacing {spacing}: {t:?}"
+        );
     }
     let mut clustered = pulse.samples.clone();
     clustered[3 * sr as usize * 2..].fill(0.0);
@@ -219,8 +239,16 @@ fn pre_accelerated_funkot_keeps_its_source_tempo_and_verdict() {
         let buf = synth_track(bpm, 16, 32, 16, sr);
         let a = analyze(&buf, "accelerated.wav").expect("analyze");
 
-        assert!((a.intro_bpm - bpm).abs() < 0.3, "{bpm}: intro_bpm {}", a.intro_bpm);
-        assert!((a.outro_bpm - bpm).abs() < 0.3, "{bpm}: outro_bpm {}", a.outro_bpm);
+        assert!(
+            (a.intro_bpm - bpm).abs() < 0.3,
+            "{bpm}: intro_bpm {}",
+            a.intro_bpm
+        );
+        assert!(
+            (a.outro_bpm - bpm).abs() < 0.3,
+            "{bpm}: outro_bpm {}",
+            a.outro_bpm
+        );
         assert!(a.is_funkot, "{bpm} BPM synth should classify as Funkot");
     }
 }
@@ -614,11 +642,28 @@ fn reconcile_rules_unit() {
 
 #[test]
 fn both_low_sections_fit_track_geometry_at_candidate_boundaries() {
-    let low = || SectionEstimate { bars: 64, low_confidence: true, score: 0.0, sharpness: 0.0, structure_bars: 64 };
-    for (track_bars, expected, trigger) in [(90, 32, 48), (144, 64, 80), (143, 32, 48),
-        (80, 32, 48), (79, 16, 32), (31, 16, 15)] {
-        let (intro, structure, intro_low, outro_low) = reconcile_intro_outro_for_track_bars(low(), low(), track_bars);
-        assert_eq!((intro, structure), (expected, expected), "{track_bars}-bar track");
+    let low = || SectionEstimate {
+        bars: 64,
+        low_confidence: true,
+        score: 0.0,
+        sharpness: 0.0,
+        structure_bars: 64,
+    };
+    for (track_bars, expected, trigger) in [
+        (90, 32, 48),
+        (144, 64, 80),
+        (143, 32, 48),
+        (80, 32, 48),
+        (79, 16, 32),
+        (31, 16, 15),
+    ] {
+        let (intro, structure, intro_low, outro_low) =
+            reconcile_intro_outro_for_track_bars(low(), low(), track_bars);
+        assert_eq!(
+            (intro, structure),
+            (expected, expected),
+            "{track_bars}-bar track"
+        );
         assert!(intro_low && outro_low);
         assert_eq!(outro_trigger_bars(structure, intro, track_bars), trigger);
     }
@@ -649,7 +694,10 @@ fn valid_outro_structure_does_not_exceed_the_derived_trigger() {
     assert!(outro_low_conf);
 
     let trigger = outro_trigger_bars(structure_bars, intro_bars, 400);
-    assert_eq!(trigger, 32, "trigger is the boundary plus the fixed lead-in");
+    assert_eq!(
+        trigger, 32,
+        "trigger is the boundary plus the fixed lead-in"
+    );
     assert!(
         structure_bars <= trigger,
         "outro_structure_bars ({structure_bars}) must never exceed outro_bars ({trigger})"
@@ -666,7 +714,11 @@ fn trigger_keeps_the_lead_in_at_the_deepest_boundary() {
 
 #[test]
 fn trigger_gives_way_to_a_track_too_short_to_hold_it() {
-    assert_eq!(outro_trigger_bars(8, 8, 24), 16, "24-bar track, 8-bar intro");
+    assert_eq!(
+        outro_trigger_bars(8, 8, 24),
+        16,
+        "24-bar track, 8-bar intro"
+    );
     assert_eq!(
         outro_trigger_bars(64, 32, 64),
         32,
@@ -843,15 +895,33 @@ fn purge_auto_deletes_and_clears_manual() {
     manual.intro_bars_manual = true;
     manual.outro_bars = 32;
 
-    cache::store(&cache_dir, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", &auto).expect("store auto");
-    cache::store(&cache_dir, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", &manual).expect("store manual");
+    cache::store(
+        &cache_dir,
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        &auto,
+    )
+    .expect("store auto");
+    cache::store(
+        &cache_dir,
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        &manual,
+    )
+    .expect("store manual");
 
     let stats = cache::purge_auto(&cache_dir).expect("purge");
     assert_eq!(stats.deleted, 1);
     assert_eq!(stats.cleared, 1);
-    assert!(cache::load(&cache_dir, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").is_none());
+    assert!(cache::load(
+        &cache_dir,
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    )
+    .is_none());
 
-    let cleared = cache::load(&cache_dir, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").expect("kept");
+    let cleared = cache::load(
+        &cache_dir,
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    )
+    .expect("kept");
     assert!(cleared.needs_reanalysis);
     assert!(cleared.is_funkot);
     assert_eq!(cleared.intro_bars, 8);
@@ -962,7 +1032,8 @@ fn shirube_intro_48_if_testdata_present() {
 
 #[test]
 fn starmine_intro_48_outro_32_if_testdata_present() {
-    let Some(path) = crate::testdata::track("Maks Sopian - Gakumas no Remix 2 - 07 Starmine") else {
+    let Some(path) = crate::testdata::track("Maks Sopian - Gakumas no Remix 2 - 07 Starmine")
+    else {
         return;
     };
     let buf = crate::decode::decode_file(&path).expect("decode Starmine");
@@ -991,16 +1062,22 @@ fn pulse_pattern_track(bpm: f64, bars: u32, sr: u32, offsets: &[f64]) -> AudioBu
         for &offset in offsets {
             let start = ((bar as f64 * 4.0 + offset) * beat).round() as usize;
             for i in 0..(0.060 * sr as f64) as usize {
-                if start + i >= frames { break; }
+                if start + i >= frames {
+                    break;
+                }
                 let t = i as f64 / sr as f64;
-                let value = ((-t / 0.015).exp()
-                    * (2.0 * std::f64::consts::PI * 60.0 * t).sin()) as f32;
+                let value =
+                    ((-t / 0.015).exp() * (2.0 * std::f64::consts::PI * 60.0 * t).sin()) as f32;
                 samples[(start + i) * 2] += value;
                 samples[(start + i) * 2 + 1] += value;
             }
         }
     }
-    AudioBuffer { sample_rate: sr, frames: frames as u64, samples }
+    AudioBuffer {
+        sample_rate: sr,
+        frames: frames as u64,
+        samples,
+    }
 }
 
 #[test]
@@ -1009,9 +1086,21 @@ fn structural_grid_preserves_syncopated_bars_without_every_beat_kicks() {
     for sr in [44_100, 48_000] {
         let audio = syncopated_pulse_track(198.0, 16, sr);
         let bar = sr as f64 * 60.0 / 198.0 * 4.0;
-        assert!(local_grid_continuous(&audio.samples, 0, audio.frames, sr, 198.0));
-        assert!(local_sync_span(&audio.samples, (4.0 * bar).round() as u64,
-            (12.0 * bar).round() as u64, sr, 198.0).is_some());
+        assert!(local_grid_continuous(
+            &audio.samples,
+            0,
+            audio.frames,
+            sr,
+            198.0
+        ));
+        assert!(local_sync_span(
+            &audio.samples,
+            (4.0 * bar).round() as u64,
+            (12.0 * bar).round() as u64,
+            sr,
+            198.0
+        )
+        .is_some());
         let mut broken = audio.samples.clone();
         broken[(4.0 * bar).round() as usize * 2..(5.0 * bar).round() as usize * 2].fill(0.0);
         assert!(!local_grid_continuous(&broken, 0, audio.frames, sr, 198.0));
@@ -1029,8 +1118,10 @@ fn structural_sync_rejects_slow_and_three_to_four_aliases() {
     use crate::analysis::local_sync_span;
     for bpm in [90.0, 120.0, 135.0, 140.0, 150.0] {
         let audio = synth_track(bpm, 16, 0, 0, 44_100);
-        assert!(local_sync_span(&audio.samples, 0, 12 * 44_100, 44_100, 180.0).is_none(),
-            "slow or 3:4 alias {bpm} was accepted");
+        assert!(
+            local_sync_span(&audio.samples, 0, 12 * 44_100, 44_100, 180.0).is_none(),
+            "slow or 3:4 alias {bpm} was accepted"
+        );
     }
 }
 
@@ -1038,31 +1129,51 @@ fn structural_sync_rejects_slow_and_three_to_four_aliases() {
 fn structural_sync_rejects_weighted_aliases_sparse_pulses_and_noise() {
     use crate::analysis::local_sync_span;
     for sr in [44_100, 48_000] {
-        for (bpm, target) in [(90.0, 180.0), (120.0, 180.0), (135.0, 180.0),
-            (140.0, 180.0), (150.0, 180.0), (148.5, 198.0), (360.0, 180.0)] {
+        for (bpm, target) in [
+            (90.0, 180.0),
+            (120.0, 180.0),
+            (135.0, 180.0),
+            (140.0, 180.0),
+            (150.0, 180.0),
+            (148.5, 198.0),
+            (360.0, 180.0),
+        ] {
             let mut audio = synth_track(bpm, 16, 0, 0, sr);
             let beat = sr as f64 * 60.0 / bpm;
             for (i, frame) in audio.samples.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-                let gain = if ((i as f64 / beat).floor() as u64).is_multiple_of(3) { 1.0 } else { 0.35 };
-                frame[0] *= gain; frame[1] *= gain;
+                let gain = if ((i as f64 / beat).floor() as u64).is_multiple_of(3) {
+                    1.0
+                } else {
+                    0.35
+                };
+                frame[0] *= gain;
+                frame[1] *= gain;
             }
-            assert!(local_sync_span(&audio.samples, 0, 8 * sr as u64, sr, target).is_none(),
-                "weighted {bpm}/{target} alias at {sr}Hz");
+            assert!(
+                local_sync_span(&audio.samples, 0, 8 * sr as u64, sr, target).is_none(),
+                "weighted {bpm}/{target} alias at {sr}Hz"
+            );
         }
         let pulse = synth_track(180.0, 8, 0, 0, sr);
         for spacing in [2, 4, 16] {
             let mut samples = pulse.samples.clone();
             for (i, frame) in samples.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-                if !(i as u64 * 3 / sr as u64).is_multiple_of(spacing) { frame.fill(0.0); }
+                if !(i as u64 * 3 / sr as u64).is_multiple_of(spacing) {
+                    frame.fill(0.0);
+                }
             }
-            assert!(local_sync_span(&samples, 0, 8 * sr as u64, sr, 180.0).is_none(),
-                "sparse spacing {spacing} at {sr}Hz");
+            assert!(
+                local_sync_span(&samples, 0, 8 * sr as u64, sr, 180.0).is_none(),
+                "sparse spacing {spacing} at {sr}Hz"
+            );
         }
         let mut state = 1u32;
-        let noise: Vec<f32> = (0..8 * sr as usize * 2).map(|_| {
-            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
-            (state as f64 / u32::MAX as f64 - 0.5) as f32
-        }).collect();
+        let noise: Vec<f32> = (0..8 * sr as usize * 2)
+            .map(|_| {
+                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                (state as f64 / u32::MAX as f64 - 0.5) as f32
+            })
+            .collect();
         assert!(local_sync_span(&noise, 0, 8 * sr as u64, sr, 180.0).is_none());
     }
 }
@@ -1096,11 +1207,26 @@ fn syncopated_continuity_checks_partial_tail_and_nonzero_marker() {
         let boundary = lead + (16.0 * beat).round() as usize;
         let shift = (beat * 0.25).round() as usize;
         let mut shifted = samples.clone();
-        shifted.copy_within(boundary * 2..samples.len() - shift * 2, (boundary + shift) * 2);
+        shifted.copy_within(
+            boundary * 2..samples.len() - shift * 2,
+            (boundary + shift) * 2,
+        );
         shifted[boundary * 2..(boundary + shift) * 2].fill(0.0);
-        assert!(!local_grid_continuous(&shifted, lead as u64, end, sr, 198.0));
+        assert!(!local_grid_continuous(
+            &shifted,
+            lead as u64,
+            end,
+            sr,
+            198.0
+        ));
         samples[(lead + (16.5 * beat).round() as usize) * 2..end as usize * 2].fill(0.0);
-        assert!(!local_grid_continuous(&samples, lead as u64, end, sr, 198.0));
+        assert!(!local_grid_continuous(
+            &samples,
+            lead as u64,
+            end,
+            sr,
+            198.0
+        ));
     }
 }
 
@@ -1117,8 +1243,10 @@ fn syncopated_phase_jump_is_not_absorbed_into_reference_context() {
             let mut samples = audio.samples.clone();
             samples.copy_within(boundary..audio.samples.len() - shift, boundary + shift);
             samples[boundary..boundary + shift].fill(0.0);
-            assert!(!local_grid_continuous(&samples, 0, audio.frames, sr, 198.0),
-                "phase jump bar={bar} fraction={fraction} was absorbed into reference");
+            assert!(
+                !local_grid_continuous(&samples, 0, audio.frames, sr, 198.0),
+                "phase jump bar={bar} fraction={fraction} was absorbed into reference"
+            );
         }
     }
 }
@@ -1131,17 +1259,30 @@ fn syncopated_marker_does_not_bridge_a_slow_middle_that_recovers() {
     let begin = 8 * sr as usize;
     let stop = 16 * sr as usize;
     for bpm in [60.0, 90.0, 120.0, 135.0, 150.0, 360.0] {
-        let slow = if bpm == 360.0 { syncopated_pulse_track(bpm, 16, sr) }
-            else { synth_track(bpm, 16, 0, 0, sr) };
+        let slow = if bpm == 360.0 {
+            syncopated_pulse_track(bpm, 16, sr)
+        } else {
+            synth_track(bpm, 16, 0, 0, sr)
+        };
         let mut samples = audio.samples.clone();
-        samples[begin * 2..stop * 2].copy_from_slice(&slow.samples[..(stop-begin) * 2]);
-        assert!(!local_grid_continuous(&samples, 0, audio.frames, sr, 180.0),
-            "marker incorrectly propagated through {bpm} BPM middle");
-        assert!(local_sync_span(&samples, 0, audio.frames, sr, 180.0).is_none(),
-            "overlap incorrectly authorized through {bpm} BPM middle");
+        samples[begin * 2..stop * 2].copy_from_slice(&slow.samples[..(stop - begin) * 2]);
+        assert!(
+            !local_grid_continuous(&samples, 0, audio.frames, sr, 180.0),
+            "marker incorrectly propagated through {bpm} BPM middle"
+        );
+        assert!(
+            local_sync_span(&samples, 0, audio.frames, sr, 180.0).is_none(),
+            "overlap incorrectly authorized through {bpm} BPM middle"
+        );
     }
     let start_inside_groove = (4.0 * sr as f64 * 60.0 / 180.0).round() as u64;
-    assert!(local_grid_continuous(&audio.samples, start_inside_groove, audio.frames, sr, 180.0));
+    assert!(local_grid_continuous(
+        &audio.samples,
+        start_inside_groove,
+        audio.frames,
+        sr,
+        180.0
+    ));
 }
 
 #[test]
@@ -1149,9 +1290,17 @@ fn marker_continuity_cannot_authorize_a_half_ambiguous_overlap() {
     use crate::analysis::{local_grid_continuous, local_sync_span};
     for sr in [44_100, 48_000] {
         let audio = pulse_pattern_track(198.0, 16, sr, &[0.0, 1.5, 2.5, 3.5]);
-        assert!(local_grid_continuous(&audio.samples, 0, audio.frames, sr, 198.0));
-        assert!(!analyze_local_tempo(&audio.samples, 4 * sr as u64, sr, 198.0)
-            .is_some_and(|t| t.in_transition_range));
+        assert!(local_grid_continuous(
+            &audio.samples,
+            0,
+            audio.frames,
+            sr,
+            198.0
+        ));
+        assert!(
+            !analyze_local_tempo(&audio.samples, 4 * sr as u64, sr, 198.0)
+                .is_some_and(|t| t.in_transition_range)
+        );
         assert!(local_sync_span(&audio.samples, 0, 8 * sr as u64, sr, 198.0).is_none());
     }
 }
@@ -1165,17 +1314,23 @@ fn groove_continuity_allows_density_changes_but_rejects_missing_pulses() {
         let dense = pulse_pattern_track(198.0, 1, sr, &[0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5]);
         for gain in [0.1, 1.0] {
             let mut samples = audio.samples.clone();
-            for (dst, src) in samples.iter_mut().zip(&dense.samples) { *dst = *src * gain; }
-            assert!(local_grid_continuous(&samples, 0, audio.frames, sr, 198.0),
-                "one dense reference bar at gain {gain}, {sr}Hz erased the groove");
+            for (dst, src) in samples.iter_mut().zip(&dense.samples) {
+                *dst = *src * gain;
+            }
+            assert!(
+                local_grid_continuous(&samples, 0, audio.frames, sr, 198.0),
+                "one dense reference bar at gain {gain}, {sr}Hz erased the groove"
+            );
         }
         for index in [0, 1, 2, 3, 4, 5, 6, 7, 12] {
             for phase in [0.0, 0.5, 2.0, 3.5] {
                 let start = ((index as f64 + phase / 4.0) * bar).round() as usize;
                 let mut samples = audio.samples.clone();
                 samples[start * 2..(start + sr as usize) * 2].fill(0.0);
-                assert!(!local_grid_continuous(&samples, 0, audio.frames, sr, 198.0),
-                    "dropout absorbed into reference at bar {index}, beat {phase}, {sr}Hz");
+                assert!(
+                    !local_grid_continuous(&samples, 0, audio.frames, sr, 198.0),
+                    "dropout absorbed into reference at bar {index}, beat {phase}, {sr}Hz"
+                );
             }
         }
     }
@@ -1192,10 +1347,14 @@ fn regular_marker_cannot_count_quiet_subdivisions_through_a_slow_middle() {
             let slow = synth_track(bpm, 16, 0, 0, sr);
             let mut samples = normal.samples.clone();
             samples[begin * 2..end * 2].copy_from_slice(&slow.samples[..(end - begin) * 2]);
-            assert!(!local_grid_continuous(&samples, 0, normal.frames, sr, 180.0),
-                "regular 180 -> {bpm} -> 180 marker corridor at {sr}Hz");
-            assert!(local_sync_span(&samples, 0, normal.frames, sr, 180.0).is_none(),
-                "slow middle accepted as a safe overlap at {sr}Hz");
+            assert!(
+                !local_grid_continuous(&samples, 0, normal.frames, sr, 180.0),
+                "regular 180 -> {bpm} -> 180 marker corridor at {sr}Hz"
+            );
+            assert!(
+                local_sync_span(&samples, 0, normal.frames, sr, 180.0).is_none(),
+                "slow middle accepted as a safe overlap at {sr}Hz"
+            );
         }
     }
 }
@@ -1206,8 +1365,11 @@ fn observed_groove_gaps_must_be_shorter_than_half_time_at_both_rates() {
     for sr in [44_100, 48_000] {
         for (gap, supported) in [(1.9, true), (2.0, false), (2.1, false)] {
             let audio = pulse_pattern_track(198.0, 16, sr, &[0.0, gap, 3.0]);
-            assert_eq!(local_grid_continuous(&audio.samples, 0, audio.frames, sr, 198.0),
-                supported, "observed gap {gap} beats at {sr}Hz");
+            assert_eq!(
+                local_grid_continuous(&audio.samples, 0, audio.frames, sr, 198.0),
+                supported,
+                "observed gap {gap} beats at {sr}Hz"
+            );
         }
     }
 }
@@ -1222,8 +1384,10 @@ fn later_bar_fills_keep_a_constant_tempo_overlap_syncable() {
         for (dst, src) in audio.samples.iter_mut().zip(&fill.samples) {
             *dst += *src * 1.2;
         }
-        assert!(local_sync_span(&audio.samples, 0, 16 * sr as u64, sr, bpm).is_some(),
-            "a later-bar fill must not force a simple transition at {sr}Hz");
+        assert!(
+            local_sync_span(&audio.samples, 0, 16 * sr as u64, sr, bpm).is_some(),
+            "a later-bar fill must not force a simple transition at {sr}Hz"
+        );
     }
 }
 
@@ -1233,9 +1397,11 @@ fn half_tied_phase_jump_cannot_authorize_an_overlap() {
     for sr in [44_100, 48_000] {
         let bpm = 198.0;
         let audio = pulse_pattern_track(bpm, 16, sr, &[0.0, 1.5, 2.5, 3.5]);
-        assert!(!analyze_local_tempo(&audio.samples, 4 * sr as u64, sr, bpm)
-            .is_some_and(|tempo| tempo.in_transition_range),
-            "the source must retain its half-time ambiguity at {sr}Hz");
+        assert!(
+            !analyze_local_tempo(&audio.samples, 4 * sr as u64, sr, bpm)
+                .is_some_and(|tempo| tempo.in_transition_range),
+            "the source must retain its half-time ambiguity at {sr}Hz"
+        );
         let beat = sr as f64 * 60.0 / bpm;
         let boundary = (8.0 * 4.0 * beat).round() as usize * 2;
         let shift = (beat / 2.0).round() as usize * 2;
@@ -1243,8 +1409,10 @@ fn half_tied_phase_jump_cannot_authorize_an_overlap() {
         shifted.copy_within(boundary..audio.samples.len() - shift, boundary + shift);
         shifted[boundary..boundary + shift].fill(0.0);
         assert!(!local_grid_continuous(&shifted, 0, audio.frames, sr, bpm));
-        assert!(local_sync_span(&shifted, 0, audio.frames, sr, bpm).is_none(),
-            "half-tied phase jump accepted at {sr}Hz");
+        assert!(
+            local_sync_span(&shifted, 0, audio.frames, sr, bpm).is_none(),
+            "half-tied phase jump accepted at {sr}Hz"
+        );
     }
 }
 
@@ -1263,15 +1431,28 @@ fn constant_tempo_alternating_accents_keep_a_fixed_grid_overlap_syncable() {
                 sample[1] *= 0.7;
             }
         }
-        assert!(local_grid_continuous(&audio.samples, 0, audio.frames, sr, bpm));
-        assert!(first_overlap_tile_is_half_tie_for_test(
-            &audio.samples, 12 * sr as u64, sr, bpm,
+        assert!(local_grid_continuous(
+            &audio.samples,
+            0,
+            audio.frames,
+            sr,
+            bpm
         ));
-        assert!(!analyze_local_tempo(&audio.samples, 4 * sr as u64, sr, bpm)
-            .is_some_and(|tempo| tempo.in_transition_range),
-            "alternating accents must remain locally ambiguous at {sr}Hz");
-        assert!(local_sync_span(&audio.samples, 0, 12 * sr as u64, sr, bpm).is_some(),
-            "fixed-grid alternating accents must sync at {sr}Hz");
+        assert!(first_overlap_tile_is_half_tie_for_test(
+            &audio.samples,
+            12 * sr as u64,
+            sr,
+            bpm,
+        ));
+        assert!(
+            !analyze_local_tempo(&audio.samples, 4 * sr as u64, sr, bpm)
+                .is_some_and(|tempo| tempo.in_transition_range),
+            "alternating accents must remain locally ambiguous at {sr}Hz"
+        );
+        assert!(
+            local_sync_span(&audio.samples, 0, 12 * sr as u64, sr, bpm).is_some(),
+            "fixed-grid alternating accents must sync at {sr}Hz"
+        );
 
         let boundary = (8.0 * 4.0 * beat).round() as usize * 2;
         let shift = (beat / 2.0).round() as usize * 2;
@@ -1279,8 +1460,10 @@ fn constant_tempo_alternating_accents_keep_a_fixed_grid_overlap_syncable() {
         shifted.copy_within(boundary..audio.samples.len() - shift, boundary + shift);
         shifted[boundary..boundary + shift].fill(0.0);
         assert!(!local_grid_continuous(&shifted, 0, audio.frames, sr, bpm));
-        assert!(local_sync_span(&shifted, 0, 12 * sr as u64, sr, bpm).is_none(),
-            "shifted alternating accents must not sync at {sr}Hz");
+        assert!(
+            local_sync_span(&shifted, 0, 12 * sr as u64, sr, bpm).is_none(),
+            "shifted alternating accents must not sync at {sr}Hz"
+        );
     }
 }
 
@@ -1298,7 +1481,9 @@ fn near_full_final_bar_fill_keeps_a_fixed_grid() {
                 audio.samples[frame * 2 + channel] += fills.samples[frame * 2 + channel] * 0.35;
             }
         }
-        assert!(local_grid_continuous(&audio.samples, 0, end as u64, sr, 197.84),
-            "a filled final bar lost the constant grid at {sr}Hz");
+        assert!(
+            local_grid_continuous(&audio.samples, 0, end as u64, sr, 197.84),
+            "a filled final bar lost the constant grid at {sr}Hz"
+        );
     }
 }

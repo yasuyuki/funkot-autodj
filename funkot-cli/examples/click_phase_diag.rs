@@ -57,8 +57,7 @@ fn report(path: &Path, cache_dir: &Path) -> Result<(), Box<dyn std::error::Error
         analysis.outro_structure_bars,
     );
     let beat_i = bar_frames_for(&analysis, Side::Intro) / 4.0;
-    let end_phase =
-        (analysis.total_frames - analysis.first_downbeat) as f64 / beat_i % 1.0;
+    let end_phase = (analysis.total_frames - analysis.first_downbeat) as f64 / beat_i % 1.0;
     let end_phase = if end_phase > 0.5 {
         end_phase - 1.0
     } else {
@@ -84,13 +83,7 @@ fn report(path: &Path, cache_dir: &Path) -> Result<(), Box<dyn std::error::Error
         }
         for &bars in side.candidates() {
             let nominal = boundary_frame_on_grid(&analysis, side, bars, grid);
-            let locked = locked_boundary_frame(
-                &buf,
-                &analysis,
-                side,
-                bars,
-                NORMAL_HALF_WIDTH_BARS,
-            );
+            let locked = locked_boundary_frame(&buf, &analysis, side, bars, NORMAL_HALF_WIDTH_BARS);
             println!(
                 "  {:>5} {bars:>3}bars nominal={nominal:>10} locked={locked:>10} \
                  shift={:+.4} beat",

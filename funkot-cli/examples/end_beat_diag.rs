@@ -47,7 +47,9 @@ fn report(path: &Path, cache_dir: &Path, bars: u32) -> Result<(), Box<dyn std::e
 
     let mono: Vec<f32> = buf
         .samples
-        .as_chunks::<2>().0.iter()
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|f| (f[0] + f[1]) * 0.5)
         .collect();
     let flux = funkot_core::analysis::onset_flux_envelope(&mono);
@@ -118,6 +120,9 @@ fn rms_db(mono: &[f32], from: f64, to: f64) -> f64 {
     if i1 <= i0 {
         return f64::NEG_INFINITY;
     }
-    let sum: f64 = mono[i0..i1].iter().map(|&s| f64::from(s) * f64::from(s)).sum();
+    let sum: f64 = mono[i0..i1]
+        .iter()
+        .map(|&s| f64::from(s) * f64::from(s))
+        .sum();
     20.0 * (sum / (i1 - i0) as f64).sqrt().max(1e-12).log10()
 }

@@ -11,9 +11,18 @@ fn checkout(root: &Path, value: u32) {
     fs::create_dir_all(core.join("src")).unwrap();
     let source = format!("#[test]\nfn value() {{ assert_eq!({value}, 1); }}\n");
     let files = [
-        (root.join("Cargo.toml"), "[workspace]\nmembers = [\"funkot-core\"]\nresolver = \"2\"\n"),
-        (root.join("Cargo.lock"), "version = 4\n\n[[package]]\nname = \"funkot-core\"\nversion = \"0.0.0\"\n"),
-        (core.join("Cargo.toml"), "[package]\nname = \"funkot-core\"\nversion = \"0.0.0\"\nedition = \"2021\"\n"),
+        (
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"funkot-core\"]\nresolver = \"2\"\n",
+        ),
+        (
+            root.join("Cargo.lock"),
+            "version = 4\n\n[[package]]\nname = \"funkot-core\"\nversion = \"0.0.0\"\n",
+        ),
+        (
+            core.join("Cargo.toml"),
+            "[package]\nname = \"funkot-core\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+        ),
         (core.join("src/lib.rs"), source.as_str()),
         (core.join("build.rs"), include_str!("../build.rs")),
     ];
@@ -21,14 +30,28 @@ fn checkout(root: &Path, value: u32) {
     let old = FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(86_400));
     for (path, text) in files {
         fs::write(&path, text).unwrap();
-        File::options().write(true).open(&path).unwrap().set_times(old).unwrap();
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(old)
+            .unwrap();
     }
     // With a commit and an uncommitted file, the build script has every path it watches
     // and records no revision, as in a checkout someone is working in.
     for args in [
         &["init", "-q"] as &[&str],
         &["add", "."],
-        &["-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "test"],
+        &[
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "test",
+        ],
     ] {
         let mut git = Command::new("git");
         git.arg("-C").arg(root).args(args);
@@ -68,5 +91,9 @@ fn each_copy_of_the_sources_runs_its_own_bytes() {
     checkout(&original, 1);
     checkout(&mutant, 2);
     let results = [&original, &mutant, &original].map(|root| passes(root, &target));
-    assert_eq!(results, [true, false, true], "original, mutant, original again");
+    assert_eq!(
+        results,
+        [true, false, true],
+        "original, mutant, original again"
+    );
 }

@@ -2,9 +2,9 @@
 
 use std::fs::File;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(any(test, feature = "testutil"))]
 use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use symphonia::core::codecs::audio::well_known::CODEC_ID_ALAC;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
@@ -324,9 +324,12 @@ pub(crate) fn decode_file_bounded(
     limit: Option<DecodeLimit>,
     shutdown: Option<&AtomicBool>,
 ) -> Result<AudioBuffer> {
-    decode_or_convert(path, limit, &|| {
-        shutdown.is_some_and(|flag| flag.load(Ordering::SeqCst))
-    }, &mut None)
+    decode_or_convert(
+        path,
+        limit,
+        &|| shutdown.is_some_and(|flag| flag.load(Ordering::SeqCst)),
+        &mut None,
+    )
 }
 
 pub(crate) fn decode_with_head(
@@ -335,7 +338,12 @@ pub(crate) fn decode_with_head(
     seconds: f64,
     publish: &mut dyn FnMut(AudioBuffer) -> Result<()>,
 ) -> Result<AudioBuffer> {
-    decode_or_convert(path, None, &|| shutdown.load(Ordering::SeqCst), &mut Some((seconds, publish)))
+    decode_or_convert(
+        path,
+        None,
+        &|| shutdown.load(Ordering::SeqCst),
+        &mut Some((seconds, publish)),
+    )
 }
 
 fn decode_or_convert(
@@ -392,10 +400,15 @@ pub fn decode_file_unless(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Option<AudioBuffer>> {
     let gave_up = std::cell::Cell::new(false);
-    let decoded = decode_or_convert(path, None, &|| {
-        gave_up.set(gave_up.get() || cancelled());
-        gave_up.get()
-    }, &mut None);
+    let decoded = decode_or_convert(
+        path,
+        None,
+        &|| {
+            gave_up.set(gave_up.get() || cancelled());
+            gave_up.get()
+        },
+        &mut None,
+    );
     if gave_up.get() {
         return Ok(None);
     }
@@ -407,9 +420,7 @@ fn with_native_failure_context(e: Error, native_why: &str) -> Error {
         Error::UnsupportedFormat(m) => {
             Error::UnsupportedFormat(format!("{m} (native decode also failed: {native_why})"))
         }
-        Error::Decode(m) => {
-            Error::Decode(format!("{m} (native decode also failed: {native_why})"))
-        }
+        Error::Decode(m) => Error::Decode(format!("{m} (native decode also failed: {native_why})")),
         other => other,
     }
 }
@@ -540,12 +551,7 @@ mod tests {
         let buf = AudioBuffer {
             sample_rate: 48_000,
             frames: 4,
-            samples: vec![
-                1.0, 3.0,
-                2.0, 4.0,
-                0.0, 2.0,
-                -2.0, 0.0,
-            ],
+            samples: vec![1.0, 3.0, 2.0, 4.0, 0.0, 2.0, -2.0, 0.0],
         };
 
         assert_eq!(buf.mono(), vec![2.0, 3.0, 1.0, -1.0]);
@@ -592,14 +598,16 @@ mod tests {
         let full = decode_with_head(&path, &shutdown, 0.5, &mut |head| {
             heads.push(head);
             Ok(())
-        }).unwrap();
+        })
+        .unwrap();
         assert_eq!(heads.len(), 1);
         assert_eq!(heads[0].samples, expected.samples[..SAMPLE_RATE as usize]);
         assert_eq!(full.samples, expected.samples);
         assert!(decode_with_head(&path, &shutdown, 0.5, &mut |_| {
             shutdown.store(true, Ordering::SeqCst);
             Ok(())
-        }).is_err());
+        })
+        .is_err());
     }
 
     #[test]
@@ -637,7 +645,11 @@ mod tests {
             asked.get() == 4
         });
         assert!(stopped.unwrap().is_none());
-        assert_eq!(asked.get(), 4, "nothing is decoded after the request to stop");
+        assert_eq!(
+            asked.get(),
+            4,
+            "nothing is decoded after the request to stop"
+        );
 
         let missing = dir.path().join("missing.wav");
         assert!(decode_file_unless(&missing, &|| false).is_err());

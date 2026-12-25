@@ -25,7 +25,11 @@ fn frame_admission_all_u64() {
         assert!(p.fade_in_end.max(p.fade_out_end) <= next - entry);
         if !simple {
             assert!(horizon <= next - entry);
-            assert!(p.fade_in_end == fade_in && p.fade_out_start == fade_start && p.fade_out_end == fade_end);
+            assert!(
+                p.fade_in_end == fade_in
+                    && p.fade_out_start == fade_start
+                    && p.fade_out_end == fade_end
+            );
         }
         kani::cover!(simple && p.fade_in_end == 1 && p.fade_out_end == 1);
         kani::cover!(!simple && p.fade_out_end > 0);

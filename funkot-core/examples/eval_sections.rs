@@ -104,15 +104,11 @@ impl Opts {
             match arg.as_str() {
                 "-h" | "--help" => return Ok(ParsedArgs::Help),
                 "--labels" => {
-                    labels_path = Some(PathBuf::from(
-                        it.next().ok_or("--labels needs a path")?,
-                    ))
+                    labels_path = Some(PathBuf::from(it.next().ok_or("--labels needs a path")?))
                 }
                 "-l" => playlist = Some(PathBuf::from(it.next().ok_or("-l needs a path")?)),
                 "--cache-dir" => {
-                    cache_dir = Some(PathBuf::from(
-                        it.next().ok_or("--cache-dir needs a path")?,
-                    ))
+                    cache_dir = Some(PathBuf::from(it.next().ok_or("--cache-dir needs a path")?))
                 }
                 "--folds" => {
                     let raw = it.next().ok_or("--folds needs a number")?;
@@ -123,9 +119,7 @@ impl Opts {
                         return Err("--folds must be >= 1".to_string());
                     }
                 }
-                "--json" => {
-                    json_out = Some(PathBuf::from(it.next().ok_or("--json needs a path")?))
-                }
+                "--json" => json_out = Some(PathBuf::from(it.next().ok_or("--json needs a path")?)),
                 other if other.starts_with('-') && other != "-" => {
                     return Err(format!("unknown flag: {other}"))
                 }
@@ -168,8 +162,11 @@ struct TrackEval {
 fn run(opts: &Opts) -> Result<(), String> {
     let labels = load_labels(&opts.labels_path)
         .map_err(|e| format!("loading '{}': {e}", opts.labels_path.display()))?;
-    let by_hash: HashMap<String, SectionLabel> =
-        labels.iter().cloned().map(|l| (l.hash.clone(), l)).collect();
+    let by_hash: HashMap<String, SectionLabel> = labels
+        .iter()
+        .cloned()
+        .map(|l| (l.hash.clone(), l))
+        .collect();
     if by_hash.len() != labels.len() {
         eprintln!(
             "warning: {} duplicate content_hash rows in labels file (later rows win)",
@@ -301,7 +298,10 @@ fn run(opts: &Opts) -> Result<(), String> {
     println!("evaluated:        {}", records.len());
     println!("unlabeled (skip): {unlabeled}");
     println!("partial (skip):   {partial_labels} (one side unlabeled, not evaluated)");
-    println!("missing audio:    {} (labeled, no matching file given)", missing_audio.len());
+    println!(
+        "missing audio:    {} (labeled, no matching file given)",
+        missing_audio.len()
+    );
     if !missing_audio.is_empty() {
         for l in &missing_audio {
             println!("  - {} ({})", l.file_name, l.hash);
@@ -333,9 +333,7 @@ fn run(opts: &Opts) -> Result<(), String> {
         eprintln!(
             "    analyzer's \"prediction\" already equals the ground truth -- INTRO accuracy in"
         );
-        eprintln!(
-            "    this run is inflated and this run's numbers cannot be trusted."
-        );
+        eprintln!("    this run is inflated and this run's numbers cannot be trusted.");
         eprintln!("    Re-run WITHOUT --cache-dir to see the estimator's real predictions.");
         let shown = manual_overrides.len().min(10);
         for r in manual_overrides.iter().take(shown) {
@@ -418,12 +416,22 @@ fn run(opts: &Opts) -> Result<(), String> {
     )
 }
 
-fn section_cost(true_v: u32, pred_v: u32, ok: &[u32], underestimate_w: f64, overestimate_w: f64) -> f64 {
+fn section_cost(
+    true_v: u32,
+    pred_v: u32,
+    ok: &[u32],
+    underestimate_w: f64,
+    overestimate_w: f64,
+) -> f64 {
     if ok.contains(&pred_v) {
         return 0.0;
     }
     let d = pred_v as i64 - true_v as i64;
-    let w = if d < 0 { underestimate_w } else { overestimate_w };
+    let w = if d < 0 {
+        underestimate_w
+    } else {
+        overestimate_w
+    };
     w * (d.unsigned_abs() as f64) / COST_NORM_BARS
 }
 
@@ -451,11 +459,17 @@ fn compute_side_metrics(points: &[SidePoint]) -> SideMetrics {
         };
     }
     let exact = points.iter().filter(|(t, p, ..)| t == p).count();
-    let tolerant = points.iter().filter(|(_, p, ok, ..)| ok.contains(p)).count();
+    let tolerant = points
+        .iter()
+        .filter(|(_, p, ok, ..)| ok.contains(p))
+        .count();
     let total_cost: f64 = points.iter().map(|(.., c, _)| c).sum();
 
     let flagged = points.iter().filter(|(.., low)| *low).count();
-    let wrong = points.iter().filter(|(_, p, ok, ..)| !ok.contains(p)).count();
+    let wrong = points
+        .iter()
+        .filter(|(_, p, ok, ..)| !ok.contains(p))
+        .count();
     let true_positive = points
         .iter()
         .filter(|(_, p, ok, _, low)| *low && !ok.contains(p))
@@ -531,10 +545,22 @@ where
 
 fn print_section_report(records: &[&TrackEval]) {
     let intro_points = side_points(records, |r| {
-        (r.intro_true, r.intro_pred, r.intro_ok.as_slice(), r.intro_cost, r.intro_low_conf)
+        (
+            r.intro_true,
+            r.intro_pred,
+            r.intro_ok.as_slice(),
+            r.intro_cost,
+            r.intro_low_conf,
+        )
     });
     let outro_points = side_points(records, |r| {
-        (r.outro_true, r.outro_pred, r.outro_ok.as_slice(), r.outro_cost, r.outro_low_conf)
+        (
+            r.outro_true,
+            r.outro_pred,
+            r.outro_ok.as_slice(),
+            r.outro_cost,
+            r.outro_low_conf,
+        )
     });
     let mut combined_points = intro_points.clone();
     combined_points.extend(outro_points.iter().cloned());
@@ -547,14 +573,23 @@ fn print_section_report(records: &[&TrackEval]) {
     print_side_metrics("OUTRO", &outro_m);
     print_side_metrics("COMBINED", &combined_m);
 
-    let intro_pairs: Vec<(u32, u32)> = records.iter().map(|r| (r.intro_true, r.intro_pred)).collect();
-    let outro_pairs: Vec<(u32, u32)> = records.iter().map(|r| (r.outro_true, r.outro_pred)).collect();
+    let intro_pairs: Vec<(u32, u32)> = records
+        .iter()
+        .map(|r| (r.intro_true, r.intro_pred))
+        .collect();
+    let outro_pairs: Vec<(u32, u32)> = records
+        .iter()
+        .map(|r| (r.outro_true, r.outro_pred))
+        .collect();
     build_confusion(&intro_pairs).print("INTRO");
     build_confusion(&outro_pairs).print("OUTRO");
 }
 
 fn print_side_metrics(name: &str, m: &SideMetrics) {
-    let fmt_opt = |v: Option<f64>| v.map(|x| format!("{:.3}", x)).unwrap_or_else(|| "n/a".to_string());
+    let fmt_opt = |v: Option<f64>| {
+        v.map(|x| format!("{:.3}", x))
+            .unwrap_or_else(|| "n/a".to_string())
+    };
     println!(
         "  {name:<8} n={:<4} exact={:.3} tolerant={:.3} mean_cost={:.4} low_conf_precision={} low_conf_recall={}",
         m.n, m.exact_accuracy, m.tolerant_accuracy, m.mean_cost, fmt_opt(m.low_conf_precision), fmt_opt(m.low_conf_recall)
@@ -578,7 +613,11 @@ where
         .collect();
     rows.sort_by_key(|r| std::cmp::Reverse(r.3.abs()));
 
-    println!("{name} errors (outside ok set), sorted by |diff| desc: {} of {}", rows.len(), records.len());
+    println!(
+        "{name} errors (outside ok set), sorted by |diff| desc: {} of {}",
+        rows.len(),
+        records.len()
+    );
     for (r, t, p, d, cost) in &rows {
         println!(
             "  {:<50} true={:<4} pred={:<4} diff={:<+4} cost={:.4}",
@@ -588,7 +627,11 @@ where
 }
 
 fn fold_of(hash: &str, folds: u32) -> u32 {
-    let prefix: String = hash.chars().filter(|c| c.is_ascii_hexdigit()).take(8).collect();
+    let prefix: String = hash
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .take(8)
+        .collect();
     let n = u32::from_str_radix(&prefix, 16).unwrap_or(0);
     n % folds
 }
@@ -605,7 +648,10 @@ fn dup_fold_representatives(records: &[TrackEval]) -> HashMap<String, String> {
 
 fn fold_hash<'a>(dup_representatives: &'a HashMap<String, String>, r: &'a TrackEval) -> &'a str {
     match &r.dup_group {
-        Some(g) => dup_representatives.get(g).map(|s| s.as_str()).unwrap_or(r.hash.as_str()),
+        Some(g) => dup_representatives
+            .get(g)
+            .map(|s| s.as_str())
+            .unwrap_or(r.hash.as_str()),
         None => r.hash.as_str(),
     }
 }
@@ -624,16 +670,32 @@ fn print_folds(records: &[TrackEval], folds: u32) {
             continue;
         }
         let intro_points = side_points(&subset, |r| {
-            (r.intro_true, r.intro_pred, r.intro_ok.as_slice(), r.intro_cost, r.intro_low_conf)
+            (
+                r.intro_true,
+                r.intro_pred,
+                r.intro_ok.as_slice(),
+                r.intro_cost,
+                r.intro_low_conf,
+            )
         });
         let outro_points = side_points(&subset, |r| {
-            (r.outro_true, r.outro_pred, r.outro_ok.as_slice(), r.outro_cost, r.outro_low_conf)
+            (
+                r.outro_true,
+                r.outro_pred,
+                r.outro_ok.as_slice(),
+                r.outro_cost,
+                r.outro_low_conf,
+            )
         });
         let intro_m = compute_side_metrics(&intro_points);
         let outro_m = compute_side_metrics(&outro_points);
         println!(
             "n={} intro_exact={:.3} intro_tolerant={:.3} outro_exact={:.3} outro_tolerant={:.3}",
-            subset.len(), intro_m.exact_accuracy, intro_m.tolerant_accuracy, outro_m.exact_accuracy, outro_m.tolerant_accuracy
+            subset.len(),
+            intro_m.exact_accuracy,
+            intro_m.tolerant_accuracy,
+            outro_m.exact_accuracy,
+            outro_m.tolerant_accuracy
         );
     }
 }
@@ -662,7 +724,10 @@ fn print_note_tag_summary(labels: &[SectionLabel]) {
         std::collections::BTreeMap::new();
     for label in labels {
         if let Some(group) = label.dup_group() {
-            dup_groups.entry(group).or_default().push(label.file_name.as_str());
+            dup_groups
+                .entry(group)
+                .or_default()
+                .push(label.file_name.as_str());
         }
     }
     if !dup_groups.is_empty() {
@@ -702,7 +767,11 @@ fn load_playlist(path: &Path) -> Result<Vec<PathBuf>, String> {
             continue;
         }
         let p = Path::new(line);
-        out.push(if p.is_absolute() { p.to_path_buf() } else { base.join(p) });
+        out.push(if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            base.join(p)
+        });
     }
     Ok(out)
 }
@@ -757,16 +826,34 @@ struct SectionReportJson {
 
 fn section_report_json(records: &[&TrackEval]) -> SectionReportJson {
     let intro_points = side_points(records, |r| {
-        (r.intro_true, r.intro_pred, r.intro_ok.as_slice(), r.intro_cost, r.intro_low_conf)
+        (
+            r.intro_true,
+            r.intro_pred,
+            r.intro_ok.as_slice(),
+            r.intro_cost,
+            r.intro_low_conf,
+        )
     });
     let outro_points = side_points(records, |r| {
-        (r.outro_true, r.outro_pred, r.outro_ok.as_slice(), r.outro_cost, r.outro_low_conf)
+        (
+            r.outro_true,
+            r.outro_pred,
+            r.outro_ok.as_slice(),
+            r.outro_cost,
+            r.outro_low_conf,
+        )
     });
     let mut combined_points = intro_points.clone();
     combined_points.extend(outro_points.iter().cloned());
 
-    let intro_pairs: Vec<(u32, u32)> = records.iter().map(|r| (r.intro_true, r.intro_pred)).collect();
-    let outro_pairs: Vec<(u32, u32)> = records.iter().map(|r| (r.outro_true, r.outro_pred)).collect();
+    let intro_pairs: Vec<(u32, u32)> = records
+        .iter()
+        .map(|r| (r.intro_true, r.intro_pred))
+        .collect();
+    let outro_pairs: Vec<(u32, u32)> = records
+        .iter()
+        .map(|r| (r.outro_true, r.outro_pred))
+        .collect();
 
     SectionReportJson {
         intro: (&compute_side_metrics(&intro_points)).into(),
@@ -881,10 +968,22 @@ fn write_json_if_requested(
                     .filter(|r| fold_of(fold_hash(&dup_rep, r), opts.folds) == fold)
                     .collect();
                 let intro_points = side_points(&subset, |r| {
-                    (r.intro_true, r.intro_pred, r.intro_ok.as_slice(), r.intro_cost, r.intro_low_conf)
+                    (
+                        r.intro_true,
+                        r.intro_pred,
+                        r.intro_ok.as_slice(),
+                        r.intro_cost,
+                        r.intro_low_conf,
+                    )
                 });
                 let outro_points = side_points(&subset, |r| {
-                    (r.outro_true, r.outro_pred, r.outro_ok.as_slice(), r.outro_cost, r.outro_low_conf)
+                    (
+                        r.outro_true,
+                        r.outro_pred,
+                        r.outro_ok.as_slice(),
+                        r.outro_cost,
+                        r.outro_low_conf,
+                    )
                 });
                 FoldJson {
                     fold,
@@ -915,12 +1014,17 @@ fn write_json_if_requested(
         grid_suspects,
         all: section_report_json(&all_refs),
         grid_sane_only: section_report_json(&sane_refs),
-        errors_intro: error_rows_json(records, |r| (r.intro_true, r.intro_pred, &r.intro_ok, r.intro_cost)),
-        errors_outro: error_rows_json(records, |r| (r.outro_true, r.outro_pred, &r.outro_ok, r.outro_cost)),
+        errors_intro: error_rows_json(records, |r| {
+            (r.intro_true, r.intro_pred, &r.intro_ok, r.intro_cost)
+        }),
+        errors_outro: error_rows_json(records, |r| {
+            (r.outro_true, r.outro_pred, &r.outro_ok, r.outro_cost)
+        }),
         folds,
     };
 
-    let json = serde_json::to_string_pretty(&report).map_err(|e| format!("serialize JSON report: {e}"))?;
+    let json =
+        serde_json::to_string_pretty(&report).map_err(|e| format!("serialize JSON report: {e}"))?;
     fs::write(json_path, json).map_err(|e| format!("write '{}': {e}", json_path.display()))?;
     println!("wrote JSON report to {}", json_path.display());
     Ok(())

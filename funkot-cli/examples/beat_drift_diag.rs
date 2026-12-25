@@ -42,7 +42,10 @@ fn report(path: &Path, cache_dir: &Path, step: i64) -> Result<(), Box<dyn std::e
     let end_bar = ((grid.outro_anchor as f64 - fd) / grid.bar_frames).round() as i64;
 
     for (label, bar_frames) in [
-        ("analysis intro period", bar_frames_for(&analysis, Side::Intro)),
+        (
+            "analysis intro period",
+            bar_frames_for(&analysis, Side::Intro),
+        ),
         ("outro refit period   ", grid.bar_frames),
     ] {
         let beat_frames = bar_frames / 4.0;

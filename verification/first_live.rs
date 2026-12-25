@@ -1,7 +1,10 @@
 #[path = "../funkot-core/src/first_live.rs"]
 mod first_live;
 
-use self::first_live::{upgrade_allowed, preview_wait, PreviewWait, FailedPermit, release_failed_permit, waiting_output_frames};
+use self::first_live::{
+    preview_wait, release_failed_permit, upgrade_allowed, waiting_output_frames, FailedPermit,
+    PreviewWait,
+};
 
 #[kani::proof]
 fn upgrade_admission_all_facts() {
@@ -11,7 +14,14 @@ fn upgrade_admission_all_facts() {
     let failed: bool = kani::any();
     let incoming_preview: bool = kani::any();
     let incoming_extends: bool = kani::any();
-    let apply = upgrade_allowed(same, preview, head_only, failed, incoming_preview, incoming_extends);
+    let apply = upgrade_allowed(
+        same,
+        preview,
+        head_only,
+        failed,
+        incoming_preview,
+        incoming_extends,
+    );
     let later_stage = !incoming_preview || incoming_extends;
     if apply {
         assert!(same && preview && !head_only && !failed && later_stage);
@@ -20,7 +30,14 @@ fn upgrade_admission_all_facts() {
         assert!(apply);
     }
     if apply {
-        assert!(!upgrade_allowed(same, false, head_only, failed, incoming_preview, incoming_extends));
+        assert!(!upgrade_allowed(
+            same,
+            false,
+            head_only,
+            failed,
+            incoming_preview,
+            incoming_extends
+        ));
     }
     kani::cover!(apply && !incoming_preview);
     kani::cover!(apply && incoming_preview);
@@ -40,7 +57,9 @@ fn preview_wait_all_facts() {
     let exhausted: bool = kani::any();
     let replay: bool = kani::any();
     let blocking: bool = kani::any();
-    let decision = preview_wait(awaiting, stopped, finished, failed, exhausted, replay, blocking);
+    let decision = preview_wait(
+        awaiting, stopped, finished, failed, exhausted, replay, blocking,
+    );
     if !awaiting || stopped || finished {
         assert_eq!(decision, PreviewWait::Idle);
     } else if failed || (exhausted && !replay) {
@@ -69,7 +88,11 @@ fn preview_wait_all_facts() {
 #[kani::proof]
 fn failure_permit_transfer_all_variants() {
     let transferred: bool = kani::any();
-    let permit = if transferred { FailedPermit::TransferredToPreview } else { FailedPermit::Untransferred };
+    let permit = if transferred {
+        FailedPermit::TransferredToPreview
+    } else {
+        FailedPermit::Untransferred
+    };
     let release = release_failed_permit(permit);
     assert_eq!(release, !transferred);
     kani::cover!(release);

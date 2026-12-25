@@ -57,7 +57,10 @@ impl PacketDecoder {
     /// Append the packet to `out` as interleaved stereo. `out` is untouched
     /// when the result is `None`.
     pub(crate) fn decode(&mut self, packet: &[u8], out: &mut Vec<f32>) -> Option<()> {
-        let mut bits = Bits { data: packet, pos: 0 };
+        let mut bits = Bits {
+            data: packet,
+            pos: 0,
+        };
         let stereo = self.channels == 2;
         if bits.read(3) != if stereo { TAG_CPE } else { TAG_SCE } {
             return None;
@@ -72,7 +75,11 @@ impl PacketDecoder {
         if uncompressed || shift >= self.bit_depth {
             return None;
         }
-        let frames = if partial { bits.read(32) as usize } else { self.frame_length };
+        let frames = if partial {
+            bits.read(32) as usize
+        } else {
+            self.frame_length
+        };
         if frames > self.frame_length {
             return None;
         }
@@ -105,13 +112,21 @@ impl PacketDecoder {
         if stereo && mix_weight != 0 {
             let weight = i32::from(mix_weight);
             for (l, r) in left.iter_mut().zip(right.iter_mut()) {
-                *l = l.wrapping_add(*r).wrapping_sub(r.wrapping_mul(weight) >> mix_shift);
+                *l = l
+                    .wrapping_add(*r)
+                    .wrapping_sub(r.wrapping_mul(weight) >> mix_shift);
                 *r = l.wrapping_sub(*r);
             }
         }
         if shift > 0 {
-            for (c, plane) in [&mut *left, &mut *right][..self.channels].iter_mut().enumerate() {
-                for (s, v) in plane.iter_mut().zip(tail[c..].iter().step_by(self.channels)) {
+            for (c, plane) in [&mut *left, &mut *right][..self.channels]
+                .iter_mut()
+                .enumerate()
+            {
+                for (s, v) in plane
+                    .iter_mut()
+                    .zip(tail[c..].iter().step_by(self.channels))
+                {
                     *s = (*s << shift) | i32::from(*v);
                 }
             }
@@ -120,7 +135,11 @@ impl PacketDecoder {
         let up = 32 - self.bit_depth;
         let sample = |s: i32| (s << up) as f32 * (1.0 / 2_147_483_648.0);
         if stereo {
-            out.extend(left.iter().zip(&*right).flat_map(|(&l, &r)| [sample(l), sample(r)]));
+            out.extend(
+                left.iter()
+                    .zip(&*right)
+                    .flat_map(|(&l, &r)| [sample(l), sample(r)]),
+            );
         } else {
             out.extend(left.iter().flat_map(|&s| [sample(s); 2]));
         }
@@ -194,7 +213,8 @@ fn read_residuals(bits: &mut Bits, out: &mut [i32], pb: u32, mb: u32, kb: u32, b
         mean = if val > 0xffff {
             0xffff
         } else {
-            mean.wrapping_add(pb.wrapping_mul(val)).wrapping_sub(pb.wrapping_mul(mean) >> 9)
+            mean.wrapping_add(pb.wrapping_mul(val))
+                .wrapping_sub(pb.wrapping_mul(mean) >> 9)
         };
         if mean < 128 && i < out.len() {
             let k = (mean.leading_zeros() - 24 + ((mean + 16) >> 6)).min(kb);
@@ -231,7 +251,13 @@ impl Predictor {
         for c in coeffs[..order].iter_mut().rev() {
             *c = i32::from(bits.read(16) as u16 as i16);
         }
-        Some(Self { mode, shift, pb_factor, order, coeffs })
+        Some(Self {
+            mode,
+            shift,
+            pb_factor,
+            order,
+            coeffs,
+        })
     }
 
     fn run(&mut self, out: &mut [i32], bps: u32) {
@@ -264,7 +290,9 @@ impl Predictor {
         let mut coeffs: [i32; N] = self.coeffs[..N].try_into().unwrap();
         let shift = self.shift;
         let round = (1 << shift) >> 1;
-        let Some((past, rest)) = out.split_at_mut_checked(N + 1) else { return };
+        let Some((past, rest)) = out.split_at_mut_checked(N + 1) else {
+            return;
+        };
         let mut base = past[0];
         let mut past: [i32; N] = past[1..].try_into().unwrap();
         for s in rest {
@@ -272,7 +300,9 @@ impl Predictor {
             let diff = past.map(|p| base.wrapping_sub(p));
             let mut sum = round;
             for j in 0..N {
-                sum = coeffs[j].wrapping_mul(diff[j].wrapping_neg()).wrapping_add(sum);
+                sum = coeffs[j]
+                    .wrapping_mul(diff[j].wrapping_neg())
+                    .wrapping_add(sum);
             }
             *s = (residual.wrapping_add(base).wrapping_add(sum >> shift) << clip) >> clip;
 
@@ -370,7 +400,11 @@ mod tests {
         fn bytes(self) -> Vec<u8> {
             self.0
                 .chunks(8)
-                .map(|c| c.iter().enumerate().fold(0, |b, (i, &bit)| b | u8::from(bit) << (7 - i)))
+                .map(|c| {
+                    c.iter()
+                        .enumerate()
+                        .fold(0, |b, (i, &bit)| b | u8::from(bit) << (7 - i))
+                })
                 .collect()
         }
     }
@@ -395,12 +429,23 @@ mod tests {
         let shift = if bit_depth > 16 { rng.below(2) } else { 0 };
         w.put(shift, 2);
         w.put(0, 1);
-        let frames = if partial { rng.below(FRAME_LENGTH + 1) } else { FRAME_LENGTH };
+        let frames = if partial {
+            rng.below(FRAME_LENGTH + 1)
+        } else {
+            FRAME_LENGTH
+        };
         if partial {
             w.put(frames, 32);
         }
         w.put(if channels == 2 { rng.below(8) } else { 0 }, 8);
-        w.put(if channels == 2 { rng.below(7).wrapping_sub(3) & 0xff } else { 0 }, 8);
+        w.put(
+            if channels == 2 {
+                rng.below(7).wrapping_sub(3) & 0xff
+            } else {
+                0
+            },
+            8,
+        );
         for _ in 0..channels {
             w.put(if rng.below(8) == 0 { 15 } else { 0 }, 4);
             w.put(6 + rng.below(6), 4);
@@ -411,7 +456,11 @@ mod tests {
             }
         }
         for _ in 0..frames * u32::from(channels) * 40 {
-            let one = if zeros { rng.below(8) == 0 } else { rng.below(2) == 0 };
+            let one = if zeros {
+                rng.below(8) == 0
+            } else {
+                rng.below(2) == 0
+            };
             w.0.push(one);
         }
         w.bytes()
@@ -419,12 +468,19 @@ mod tests {
 
     fn reference(cookie: &[u8]) -> Box<dyn AudioDecoder> {
         let mut params = AudioCodecParameters::new();
-        params.for_codec(CODEC_ID_ALAC).with_extra_data(cookie.into());
+        params
+            .for_codec(CODEC_ID_ALAC)
+            .with_extra_data(cookie.into());
         AlacDecoder::try_registry_new(&params, &AudioDecoderOptions::default()).unwrap()
     }
 
     fn reference_decode(decoder: &mut dyn AudioDecoder, data: &[u8]) -> Option<Vec<f32>> {
-        let packet = PacketRef::new(0, Timestamp::ZERO, Duration::from(u64::from(FRAME_LENGTH)), data);
+        let packet = PacketRef::new(
+            0,
+            Timestamp::ZERO,
+            Duration::from(u64::from(FRAME_LENGTH)),
+            data,
+        );
         let decoded = decoder.decode_ref(&packet).ok()?;
         let mut samples = Vec::new();
         decoded.copy_to_vec_interleaved(&mut samples);
@@ -445,10 +501,13 @@ mod tests {
                 for case in 0..6 {
                     let data = packet(&mut rng, bit_depth, channels, order, case % 2 == 0);
                     let mut got = Vec::new();
-                    fast.decode(&data, &mut got).expect("a well-formed packet takes the fast path");
+                    fast.decode(&data, &mut got)
+                        .expect("a well-formed packet takes the fast path");
                     let want = reference_decode(&mut *slow, &data).unwrap();
                     assert!(
-                        got.iter().map(|s| s.to_bits()).eq(want.iter().map(|s| s.to_bits())),
+                        got.iter()
+                            .map(|s| s.to_bits())
+                            .eq(want.iter().map(|s| s.to_bits())),
                         "{bit_depth}-bit {channels}ch order {order} case {case}"
                     );
                 }
@@ -473,7 +532,10 @@ mod tests {
             assert_eq!(out[1..], want.unwrap_or_default(), "{len} bytes");
             refused += usize::from(!accepted);
         }
-        assert!(refused > 40, "the header alone is longer than {refused} bytes");
+        assert!(
+            refused > 40,
+            "the header alone is longer than {refused} bytes"
+        );
     }
 
     #[test]

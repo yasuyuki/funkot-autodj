@@ -80,8 +80,7 @@ fn report(path: &Path, cache_dir: &Path) -> Result<(), Box<dyn std::error::Error
     );
 
     let ref_nominal = boundary_frame(&analysis, Side::Outro, 64);
-    let ref_locked =
-        lock_boundary_to_groove(&buf, ref_nominal, bar_frames, NORMAL_HALF_WIDTH_BARS);
+    let ref_locked = lock_boundary_to_groove(&buf, ref_nominal, bar_frames, NORMAL_HALF_WIDTH_BARS);
     let ref_beats = ((ref_locked as f64 - fd) / beat).round();
     let beat_refit = if ref_beats >= 4.0 {
         (ref_locked as f64 - fd) / ref_beats

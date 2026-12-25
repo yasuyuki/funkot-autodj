@@ -67,13 +67,13 @@ fn playlist_missing_file_errors() {
 
 #[test]
 fn removed_lpf_hz_reports_highpass_migration() {
-    let output = bin()
-        .args(["--lpf-hz", "300"])
-        .output()
-        .expect("spawn");
+    let output = bin().args(["--lpf-hz", "300"]).output().expect("spawn");
     assert!(!output.status.success(), "removed option must fail");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("--lpf-hz has been removed"), "stderr={stderr}");
+    assert!(
+        stderr.contains("--lpf-hz has been removed"),
+        "stderr={stderr}"
+    );
     assert!(stderr.contains("--highpass-hz HZ"), "stderr={stderr}");
 }
 
@@ -117,7 +117,11 @@ fn render_two_tracks_end_to_end() {
     let transitions_dir = dir.join("out_transitions");
     let entries: Vec<_> = fs::read_dir(&transitions_dir)
         .expect("read transitions dir")
-        .filter(|entry| entry.as_ref().is_ok_and(|e| e.path().extension().is_some_and(|x| x == "wav")))
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .is_ok_and(|e| e.path().extension().is_some_and(|x| x == "wav"))
+        })
         .collect();
     assert_eq!(
         entries.len(),
@@ -515,10 +519,7 @@ fn label_sections_render_clips_skips_already_labeled_tracks() {
         .expect("spawn");
     assert!(output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("1 of 1 already labeled"),
-        "stderr={stderr}"
-    );
+    assert!(stderr.contains("1 of 1 already labeled"), "stderr={stderr}");
 
     let entries: Vec<_> = fs::read_dir(&clips_dir)
         .expect("read clips dir")
@@ -536,8 +537,12 @@ fn write_minimal_wav(path: &Path) {
 
 #[cfg(target_os = "linux")]
 fn assert_held_receipt(output: &Path) {
-    let receipt = output.with_file_name(format!(".{}.owned", output.file_name().unwrap().to_str().unwrap()));
-    let value: serde_json::Value = serde_json::from_slice(&fs::read(receipt).expect("ownership receipt")).unwrap();
+    let receipt = output.with_file_name(format!(
+        ".{}.owned",
+        output.file_name().unwrap().to_str().unwrap()
+    ));
+    let value: serde_json::Value =
+        serde_json::from_slice(&fs::read(receipt).expect("ownership receipt")).unwrap();
     assert_eq!(value["state"], "held");
     assert_eq!(value["hold"], false);
     assert_eq!(value["output"], output.to_str().unwrap());
@@ -551,28 +556,63 @@ fn assert_held_receipt(_output: &Path) {}
 #[cfg(target_os = "linux")]
 fn exact_cli_completion_retains_evidence_and_protects_manual_output() {
     use funkot_cli::wav_write::{WavFormat, WavStreamWriter};
-    let dir = temp_dir("owner_complete"); let output = dir.join("out.wav");
+    let dir = temp_dir("owner_complete");
+    let output = dir.join("out.wav");
     let mut writer = WavStreamWriter::create(&output, 8000, WavFormat::F32).unwrap();
-    writer.write_interleaved(&[0.1, 0.1, 0.2, 0.2]).unwrap(); writer.finalize().unwrap();
+    writer.write_interleaved(&[0.1, 0.1, 0.2, 0.2]).unwrap();
+    writer.finalize().unwrap();
     assert_held_receipt(&output);
     let receipt = dir.join(".out.wav.owned");
     let before: serde_json::Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
     let generation = before["generation"].as_str().unwrap();
-    let missing = bin().arg("--artifact-complete").arg(&output).args(["--generation", generation]).output().unwrap();
-    assert!(!missing.status.success()); assert!(output.exists());
-    let done = bin().arg("--artifact-complete").arg(&output)
-        .args(["--generation", generation, "--accepted-proof", "test:accepted", "--released-proof", "test:released"])
-        .output().unwrap();
-    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    let missing = bin()
+        .arg("--artifact-complete")
+        .arg(&output)
+        .args(["--generation", generation])
+        .output()
+        .unwrap();
+    assert!(!missing.status.success());
+    assert!(output.exists());
+    let done = bin()
+        .arg("--artifact-complete")
+        .arg(&output)
+        .args([
+            "--generation",
+            generation,
+            "--accepted-proof",
+            "test:accepted",
+            "--released-proof",
+            "test:released",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
     let response: serde_json::Value = serde_json::from_slice(&done.stdout).unwrap();
-    assert_eq!(response["reclaimed"], true); assert!(!output.exists());
+    assert_eq!(response["reclaimed"], true);
+    assert!(!output.exists());
     let after: serde_json::Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
-    assert_eq!(after["state"], "reclaimed"); assert_eq!(after["sha256"], before["sha256"]);
+    assert_eq!(after["state"], "reclaimed");
+    assert_eq!(after["sha256"], before["sha256"]);
     assert_eq!(after["identity"], before["identity"]);
     fs::write(&output, b"manual replacement").unwrap();
-    let repeated = bin().arg("--artifact-complete").arg(&output)
-        .args(["--generation", generation, "--accepted-proof", "test:accepted", "--released-proof", "test:released"])
-        .output().unwrap();
-    assert!(!repeated.status.success()); assert_eq!(fs::read(&output).unwrap(), b"manual replacement");
+    let repeated = bin()
+        .arg("--artifact-complete")
+        .arg(&output)
+        .args([
+            "--generation",
+            generation,
+            "--accepted-proof",
+            "test:accepted",
+            "--released-proof",
+            "test:released",
+        ])
+        .output()
+        .unwrap();
+    assert!(!repeated.status.success());
+    assert_eq!(fs::read(&output).unwrap(), b"manual replacement");
     fs::remove_dir_all(dir).unwrap();
 }

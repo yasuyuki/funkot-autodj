@@ -18,12 +18,19 @@ pub(crate) const fn upgrade_allowed(
     incoming_preview: bool,
     incoming_extends: bool,
 ) -> bool {
-    same_occurrence && target_preview && !target_head_only && !target_failed && (!incoming_preview || incoming_extends)
+    same_occurrence
+        && target_preview
+        && !target_head_only
+        && !target_failed
+        && (!incoming_preview || incoming_extends)
 }
 
-
 pub(crate) const fn waiting_output_frames(remaining: usize, finished: bool) -> usize {
-    if finished { 0 } else { remaining }
+    if finished {
+        0
+    } else {
+        remaining
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

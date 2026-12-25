@@ -30,9 +30,7 @@ pub fn cache_dir() -> PathBuf {
     }
     if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
         if !xdg.is_empty() {
-            return PathBuf::from(xdg)
-                .join("funkot-autodj")
-                .join("converted");
+            return PathBuf::from(xdg).join("funkot-autodj").join("converted");
         }
     }
     if let Ok(home) = std::env::var("HOME") {
@@ -92,7 +90,16 @@ pub fn to_flac_cached(source: &Path) -> Result<PathBuf> {
     let run = Command::new("ffmpeg")
         .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i"])
         .arg(source)
-        .args(["-map", "0:a:0", "-map_metadata", "0", "-c:a", "flac", "-f", "flac"])
+        .args([
+            "-map",
+            "0:a:0",
+            "-map_metadata",
+            "0",
+            "-c:a",
+            "flac",
+            "-f",
+            "flac",
+        ])
         .arg(&tmp)
         .output();
 
@@ -354,10 +361,7 @@ mod tests {
         let converted = to_flac_cached(&wma).expect("convert to flac");
 
         let file = std::fs::File::open(&converted).expect("open converted flac");
-        let mss = symphonia::core::io::MediaSourceStream::new(
-            Box::new(file),
-            Default::default(),
-        );
+        let mss = symphonia::core::io::MediaSourceStream::new(Box::new(file), Default::default());
         let mut hint = symphonia::core::formats::probe::Hint::new();
         hint.with_extension("flac");
         let mut format = symphonia::default::get_probe()

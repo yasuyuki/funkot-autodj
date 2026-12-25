@@ -319,7 +319,11 @@ mod tests {
         let mut mono = Vec::with_capacity(n);
         for i in 0..n {
             let t = i as f32 / SR as f32;
-            let freq = if i < bar_frames * BARS_EACH { FREQ_A } else { FREQ_B };
+            let freq = if i < bar_frames * BARS_EACH {
+                FREQ_A
+            } else {
+                FREQ_B
+            };
             mono.push(0.5 * (2.0 * PI * freq * t).sin());
         }
         let mut samples = Vec::with_capacity(mono.len() * 2);
@@ -333,7 +337,9 @@ mod tests {
             samples,
         };
 
-        let bar_starts: Vec<u64> = (0..total_bars as u64).map(|i| i * bar_frames as u64).collect();
+        let bar_starts: Vec<u64> = (0..total_bars as u64)
+            .map(|i| i * bar_frames as u64)
+            .collect();
         let feats = bar_features(&buffer.mono(), 0, SR, &bar_starts, bar_frames as u64);
 
         let dominant_pc = |f: &BarFeatures| {
@@ -344,7 +350,11 @@ mod tests {
                 .unwrap()
                 .0
         };
-        assert_eq!(dominant_pc(&feats[0]), 9, "first-half bar should read pitch class A (9)");
+        assert_eq!(
+            dominant_pc(&feats[0]),
+            9,
+            "first-half bar should read pitch class A (9)"
+        );
         assert_eq!(
             dominant_pc(&feats[BARS_EACH]),
             4,
@@ -436,7 +446,10 @@ mod tests {
         let dist = mahalanobis_from_prefix(&feats, prefix_len);
         let early_mean: f64 = dist[..prefix_len].iter().sum::<f64>() / prefix_len as f64;
         let late_mean: f64 = dist[16..].iter().sum::<f64>() / (n - 16) as f64;
-        assert!(early_mean < 1e-6, "prefix bars should match their own model, got {early_mean}");
+        assert!(
+            early_mean < 1e-6,
+            "prefix bars should match their own model, got {early_mean}"
+        );
         assert!(
             late_mean > 100.0,
             "post-change bars should score far from the prefix model, got {late_mean}"

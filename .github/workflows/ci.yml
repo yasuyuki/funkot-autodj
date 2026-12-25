@@ -69,7 +69,14 @@ jobs:
       - name: Install system deps
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends g++ libclang-dev pkg-config libasound2-dev
       - uses: dtolnay/rust-toolchain@master
-        with: { toolchain: "${{ needs.gate.outputs.rust }}", components: clippy }
+        with: { toolchain: "${{ needs.gate.outputs.rust }}", components: "clippy, rustfmt" }
+      - name: Check Rust formatting
+        if: matrix.part == 'other targets'
+        shell: bash
+        run: |
+          cargo fmt --all --check
+          # Cargo skips standalone sources such as the Kani harnesses in verification/.
+          git ls-files -z -- '*.rs' | xargs -0 rustfmt --edition 2021 --check --
       - uses: Swatinem/rust-cache@v2
         with: { shared-key: linux-release, save-if: "${{ matrix.part == 'other targets' }}" }
       - name: cargo clippy --locked --workspace --all-targets

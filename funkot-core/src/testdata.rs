@@ -80,7 +80,9 @@ fn scan(dir: &Path, depth: usize, out: &mut HashMap<String, PathBuf>) {
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        let Ok(kind) = entry.file_type() else { continue };
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
         if kind.is_dir() {
             scan(&path, depth + 1, out);
             continue;
@@ -144,7 +146,8 @@ mod tests {
 
     #[test]
     fn scan_finds_tracks_filed_under_album_directories() {
-        let root = std::env::temp_dir().join(format!("funkot-testdata-scan-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("funkot-testdata-scan-{}", std::process::id()));
         let album = root.join("Some Label").join("Some Album");
         std::fs::create_dir_all(&album).unwrap();
         std::fs::write(album.join("03. Artist - Title.m4a"), b"").unwrap();

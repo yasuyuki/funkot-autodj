@@ -1,3 +1,4 @@
+mod alac;
 pub mod analysis;
 pub mod cache;
 pub mod convert;
@@ -6,14 +7,13 @@ pub mod engine;
 pub mod features;
 pub mod ffi;
 pub mod filter;
+mod first_live;
 pub mod labels;
+mod manual_navigation;
 pub mod pcm;
 pub mod stretch;
 pub mod structure;
 pub mod track_structure;
-mod alac;
-mod first_live;
-mod manual_navigation;
 mod transition_geometry;
 
 #[cfg(any(test, feature = "testutil"))]

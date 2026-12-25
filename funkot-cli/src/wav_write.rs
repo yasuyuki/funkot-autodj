@@ -184,7 +184,9 @@ impl WavStreamWriter {
     pub fn finalize(mut self) -> Result<PeakStats> {
         let stats = self.stats;
         self.writer.finalize().context("failed to finalize WAV")?;
-        if let Some(generation) = self.generation.as_mut() { generation.finish()?; }
+        if let Some(generation) = self.generation.as_mut() {
+            generation.finish()?;
+        }
         Ok(stats)
     }
 }

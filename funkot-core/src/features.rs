@@ -23,7 +23,14 @@ pub const STFT_HOP: usize = 512;
 
 /// Band edges in Hz: `<100 / 100-250 / 250-600 / 600-1.5k / 1.5k-4k / 4k-10k / >10k`.
 pub const BAND_EDGES_HZ: [f64; 8] = [
-    0.0, 100.0, 250.0, 600.0, 1500.0, 4000.0, 10_000.0, f64::INFINITY,
+    0.0,
+    100.0,
+    250.0,
+    600.0,
+    1500.0,
+    4000.0,
+    10_000.0,
+    f64::INFINITY,
 ];
 /// Number of log-energy bands ([`BAND_EDGES_HZ`] has one more entry than this).
 pub const N_BANDS: usize = 7;
@@ -443,7 +450,13 @@ mod tests {
         stereo_from_mono(mono)
     }
 
-    fn sparse_tone_buffer(freq: f32, secs: f64, amp: f32, burst_secs: f64, period_secs: f64) -> AudioBuffer {
+    fn sparse_tone_buffer(
+        freq: f32,
+        secs: f64,
+        amp: f32,
+        burst_secs: f64,
+        period_secs: f64,
+    ) -> AudioBuffer {
         let n = (secs * f64::from(SR)) as usize;
         let mut mono = Vec::with_capacity(n);
         for i in 0..n {
@@ -470,7 +483,11 @@ mod tests {
             state ^= state >> 17;
             state ^= state << 5;
             let u = (state as f32) / (u32::MAX as f32);
-            let s = if phase < burst_secs { amp * (u * 2.0 - 1.0) } else { 0.0 };
+            let s = if phase < burst_secs {
+                amp * (u * 2.0 - 1.0)
+            } else {
+                0.0
+            };
             mono.push(s);
         }
         stereo_from_mono(mono)
@@ -580,7 +597,10 @@ mod tests {
             .enumerate()
             .max_by(|a, b| a.1.partial_cmp(b.1).unwrap())
             .unwrap();
-        assert_eq!(max_idx, 5, "loudest band {max_idx}, expected index 5 (4k-10k Hz)");
+        assert_eq!(
+            max_idx, 5,
+            "loudest band {max_idx}, expected index 5 (4k-10k Hz)"
+        );
 
         let bass = sine_buffer(60.0, 1.0, 0.5);
         let bass_feat = single_bar_features(&bass);
@@ -590,7 +610,10 @@ mod tests {
             .enumerate()
             .max_by(|a, b| a.1.partial_cmp(b.1).unwrap())
             .unwrap();
-        assert_eq!(bass_max_idx, 0, "loudest band {bass_max_idx}, expected index 0 (<100 Hz)");
+        assert_eq!(
+            bass_max_idx, 0,
+            "loudest band {bass_max_idx}, expected index 0 (<100 Hz)"
+        );
     }
 
     #[test]
@@ -641,12 +664,18 @@ mod tests {
         let cont_noise_vf = single_bar_features(&cont_noise).voiced_frac;
         let sparse_noise_vf = single_bar_features(&sparse_noise).voiced_frac;
 
-        assert!(cont_tone_vf > 0.9, "continuous tone voiced_frac {cont_tone_vf} expected > 0.9");
+        assert!(
+            cont_tone_vf > 0.9,
+            "continuous tone voiced_frac {cont_tone_vf} expected > 0.9"
+        );
         assert!(
             (0.15..0.5).contains(&sparse_tone_vf),
             "sparse (20% duty) tone voiced_frac {sparse_tone_vf} expected roughly near the duty cycle, not near 0 or 1"
         );
-        assert!(cont_noise_vf < 0.05, "continuous noise voiced_frac {cont_noise_vf} expected ~0");
+        assert!(
+            cont_noise_vf < 0.05,
+            "continuous noise voiced_frac {cont_noise_vf} expected ~0"
+        );
         assert!(
             sparse_noise_vf < 0.05,
             "sparse noise voiced_frac {sparse_noise_vf} expected ~0, not inflated by sparsity"

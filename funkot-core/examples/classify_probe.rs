@@ -51,9 +51,7 @@ fn main() {
 }
 
 fn print_usage() {
-    eprintln!(
-        "usage: classify_probe [-l PLAYLIST] [FILE...] [--tsv OUT.tsv] [--cache-dir DIR]"
-    );
+    eprintln!("usage: classify_probe [-l PLAYLIST] [FILE...] [--tsv OUT.tsv] [--cache-dir DIR]");
     eprintln!();
     eprintln!("  -l PLAYLIST      playlist file, one audio path per line ('#' comments ok);");
     eprintln!("                   relative entries resolve against PLAYLIST's own directory");

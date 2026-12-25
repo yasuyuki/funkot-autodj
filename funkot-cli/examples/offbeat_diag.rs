@@ -45,9 +45,7 @@ fn main() {
         }
     }
     if paths.is_empty() {
-        eprintln!(
-            "usage: offbeat_diag [--cache-dir DIR] [--step N] [--half-width N] TRACK..."
-        );
+        eprintln!("usage: offbeat_diag [--cache-dir DIR] [--step N] [--half-width N] TRACK...");
         std::process::exit(2);
     }
     for p in &paths {
@@ -67,7 +65,10 @@ struct WindowStats {
     far_over_near: f64,
 }
 
-fn window_stats(scores: &[funkot_core::analysis::BeatPhaseScore], beat: f64) -> Option<WindowStats> {
+fn window_stats(
+    scores: &[funkot_core::analysis::BeatPhaseScore],
+    beat: f64,
+) -> Option<WindowStats> {
     if scores.is_empty() {
         return None;
     }
@@ -163,9 +164,7 @@ fn report(
     let total_frames = buf.frames as f64;
 
     println!("{}", path.display());
-    println!(
-        "  bar  d_best   best/zero   off/zero   kick0/kickbest   near_d   far_d  far/near"
-    );
+    println!("  bar  d_best   best/zero   off/zero   kick0/kickbest   near_d   far_d  far/near");
 
     let mut windows = 0u32;
     let mut moved_best_over_zero = Vec::new();
@@ -184,7 +183,8 @@ fn report(
         }
         let clip_start = lo.round() as u64;
         let n_bars = (2 * half_width).max(0) as u32;
-        let scores = beat_phase_comb_scores(&buf.samples, buf.sample_rate, clip_start, beat, n_bars);
+        let scores =
+            beat_phase_comb_scores(&buf.samples, buf.sample_rate, clip_start, beat, n_bars);
         if dump_bar == Some(b) {
             println!("  dump bar {b} (window {half_width} bars either side)");
             dump_window(&scores, beat);

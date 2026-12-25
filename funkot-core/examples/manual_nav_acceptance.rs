@@ -22,15 +22,25 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use funkot_core::engine::{prepare_tracks_parallel, Engine, EngineEvent, NavigationTrace, NavAction, PreparedTrack};
+use funkot_core::engine::{
+    prepare_tracks_parallel, Engine, EngineEvent, NavAction, NavigationTrace, PreparedTrack,
+};
 use funkot_core::{EngineOptions, PitchMode};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-const BUILD_PROVENANCE: &str = concat!("FUNKOT_REPLAY_CORE_REVISION:", env!("FUNKOT_REPLAY_BUILD_REVISION"), ":END");
+const BUILD_PROVENANCE: &str = concat!(
+    "FUNKOT_REPLAY_CORE_REVISION:",
+    env!("FUNKOT_REPLAY_BUILD_REVISION"),
+    ":END"
+);
 
 #[derive(Clone, Copy)]
-enum Action { Next, Restart, Prev }
+enum Action {
+    Next,
+    Restart,
+    Prev,
+}
 
 impl Action {
     fn nav(self) -> NavAction {
@@ -41,15 +51,29 @@ impl Action {
         }
     }
     fn name(self) -> &'static str {
-        match self { Self::Next => "next", Self::Restart => "restart", Self::Prev => "prev" }
+        match self {
+            Self::Next => "next",
+            Self::Restart => "restart",
+            Self::Prev => "prev",
+        }
     }
 }
 
 struct Args {
-    files: [PathBuf; 2], cache_dir: PathBuf, output: PathBuf,
-    at_frame: Option<u64>, at_seconds: Option<f64>, before_outro_seconds: Option<f64>,
-    sample_rate: u32, rate: f64, chunk: usize, realtime: bool, action: Action,
-    reuse_cache: bool, engine_options: Option<PathBuf>, full_until_frame: Option<u64>,
+    files: [PathBuf; 2],
+    cache_dir: PathBuf,
+    output: PathBuf,
+    at_frame: Option<u64>,
+    at_seconds: Option<f64>,
+    before_outro_seconds: Option<f64>,
+    sample_rate: u32,
+    rate: f64,
+    chunk: usize,
+    realtime: bool,
+    action: Action,
+    reuse_cache: bool,
+    engine_options: Option<PathBuf>,
+    full_until_frame: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -61,14 +85,21 @@ struct CaptureWindow {
 
 impl CaptureWindow {
     fn local(request: u64, bar_frames: u64) -> Result<Self, String> {
-        let pre_request = bar_frames.checked_mul(4)
+        let pre_request = bar_frames
+            .checked_mul(4)
             .ok_or("local capture bar geometry overflows the output-frame domain")?;
-        let post_request = bar_frames.checked_mul(24)
+        let post_request = bar_frames
+            .checked_mul(24)
             .ok_or("local capture bar geometry overflows the output-frame domain")?;
         let start = request.saturating_sub(pre_request);
-        let end = request.checked_add(post_request)
+        let end = request
+            .checked_add(post_request)
             .ok_or("local capture endpoint overflows the output-frame domain")?;
-        Ok(Self { start, end, full_replay: false })
+        Ok(Self {
+            start,
+            end,
+            full_replay: false,
+        })
     }
 
     fn full(initial_playhead: u64, request: u64, end: u64) -> Result<Self, String> {
@@ -78,10 +109,20 @@ impl CaptureWindow {
         if end <= request {
             return Err("--full-until-frame must exceed the request frame".into());
         }
-        Ok(Self { start: initial_playhead, end, full_replay: true })
+        Ok(Self {
+            start: initial_playhead,
+            end,
+            full_replay: true,
+        })
     }
 
-    fn render_limit(self, rendered: u64, requested: bool, fade_completed: bool, fade_deadline: u64) -> Option<u64> {
+    fn render_limit(
+        self,
+        rendered: u64,
+        requested: bool,
+        fade_completed: bool,
+        fade_deadline: u64,
+    ) -> Option<u64> {
         if rendered < self.end {
             Some(self.end)
         } else if !self.full_replay && requested && !fade_completed && rendered < fade_deadline {
@@ -93,9 +134,11 @@ impl CaptureWindow {
 }
 
 fn local_fade_deadline(request: u64, bar_frames: u64) -> Result<u64, String> {
-    let fade_limit = bar_frames.checked_mul(40)
+    let fade_limit = bar_frames
+        .checked_mul(40)
         .ok_or("manual fade deadline overflows the output-frame domain")?;
-    request.checked_add(fade_limit)
+    request
+        .checked_add(fade_limit)
         .ok_or_else(|| "manual fade deadline overflows the output-frame domain".to_owned())
 }
 
@@ -105,7 +148,9 @@ fn local_fade_deadline(request: u64, bar_frames: u64) -> Result<u64, String> {
 const MAX_RIFF_F32_STEREO_FRAMES: u64 = (u32::MAX as u64 - 60) / 8;
 
 fn validate_riff_capture(window: CaptureWindow) -> Result<(), String> {
-    let frames = window.end.checked_sub(window.start)
+    let frames = window
+        .end
+        .checked_sub(window.start)
         .ok_or("capture endpoint precedes its start")?;
     if frames > MAX_RIFF_F32_STEREO_FRAMES {
         return Err(format!("requested capture is {frames} frames, exceeding the f32 stereo RIFF limit of {MAX_RIFF_F32_STEREO_FRAMES} frames"));
@@ -152,19 +197,30 @@ impl ReplayFailure {
         match self {
             Self::EngineEndedBeforeEndpoint => "render ended before the requested output endpoint",
             Self::NonFiniteOutput => "captured output contains non-finite samples",
-            Self::AutomaticTransitionBeforeRequest => "automatic transition occurred before the requested navigation frame",
+            Self::AutomaticTransitionBeforeRequest => {
+                "automatic transition occurred before the requested navigation frame"
+            }
             Self::RequestNotReached => "render ended before the requested navigation frame",
             Self::NavigationNotAccepted => "manual navigation was not accepted",
             Self::ManualPlanNotApplied => "accepted navigation did not apply a manual plan",
             Self::TransitionNotStarted => "accepted navigation did not start a transition",
-            Self::EngineEndedBeforeFadeCompleted => "engine ended before the manual transition fade completed",
-            Self::FadeNotCompleted => "manual transition fade did not complete by the capture endpoint",
+            Self::EngineEndedBeforeFadeCompleted => {
+                "engine ended before the manual transition fade completed"
+            }
+            Self::FadeNotCompleted => {
+                "manual transition fade did not complete by the capture endpoint"
+            }
             Self::TransitionBeforeRequest => "observed transition predates navigation request",
         }
     }
 }
 
-fn replay_failure(progress: &CaptureProgress, window: CaptureWindow, request_frame: u64, finite: bool) -> Option<ReplayFailure> {
+fn replay_failure(
+    progress: &CaptureProgress,
+    window: CaptureWindow,
+    request_frame: u64,
+    finite: bool,
+) -> Option<ReplayFailure> {
     if progress.rendered_end_frame < window.end {
         Some(ReplayFailure::EngineEndedBeforeEndpoint)
     } else if !finite {
@@ -183,14 +239,20 @@ fn replay_failure(progress: &CaptureProgress, window: CaptureWindow, request_fra
         Some(ReplayFailure::EngineEndedBeforeFadeCompleted)
     } else if !progress.fade_completed {
         Some(ReplayFailure::FadeNotCompleted)
-    } else if progress.transition_active_playhead.is_some_and(|frame| frame < request_frame) {
+    } else if progress
+        .transition_active_playhead
+        .is_some_and(|frame| frame < request_frame)
+    {
         Some(ReplayFailure::TransitionBeforeRequest)
     } else {
         None
     }
 }
 
-#[allow(clippy::too_many_arguments, reason = "borrows the capture state and its four callbacks separately")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "borrows the capture state and its four callbacks separately"
+)]
 fn render_capture(
     engine: &mut Engine,
     trace_rx: &std::sync::mpsc::Receiver<NavigationTrace>,
@@ -212,15 +274,31 @@ fn render_capture(
     let mut progress = CaptureProgress::default();
     let mut next_deadline = None;
 
-    while let Some(render_limit) = window.render_limit(rendered, progress.request_submitted, progress.fade_completed, fade_deadline) {
+    while let Some(render_limit) = window.render_limit(
+        rendered,
+        progress.request_submitted,
+        progress.fade_completed,
+        fade_deadline,
+    ) {
         if !progress.request_submitted && rendered == request_frame {
             progress.request_submitted = true;
             progress.request_wall = Some(Instant::now());
             engine.request_nav(action.nav());
         }
-        let until_request = if progress.request_submitted { u64::MAX } else { request_frame - rendered };
-        let until_capture_start = if rendered < window.start { window.start - rendered } else { u64::MAX };
-        let wanted = (chunk as u64).min(render_limit - rendered).min(until_request).min(until_capture_start) as usize;
+        let until_request = if progress.request_submitted {
+            u64::MAX
+        } else {
+            request_frame - rendered
+        };
+        let until_capture_start = if rendered < window.start {
+            window.start - rendered
+        } else {
+            u64::MAX
+        };
+        let wanted = (chunk as u64)
+            .min(render_limit - rendered)
+            .min(until_request)
+            .min(until_capture_start) as usize;
         debug_assert!(wanted > 0, "capture loop must never render an empty buffer");
         let call_started = Instant::now();
         let frames = engine.render(&mut buffer[..wanted * 2]);
@@ -236,38 +314,58 @@ fn render_capture(
         if capture_end > capture_first {
             let first = (capture_first - rendered) as usize;
             let last = (capture_end - rendered) as usize;
-            progress.wav_frame_zero_active_playhead_frame.get_or_insert(capture_first);
+            progress
+                .wav_frame_zero_active_playhead_frame
+                .get_or_insert(capture_first);
             progress.wav_frame_zero_render_frame.get_or_insert_with(|| {
-                engine.render_frame().saturating_sub(frames as u64).saturating_add(first as u64)
+                engine
+                    .render_frame()
+                    .saturating_sub(frames as u64)
+                    .saturating_add(first as u64)
             });
             progress.captured_frames += (last - first) as u64;
             on_samples(&buffer[first * 2..last * 2])?;
             on_render(elapsed, last - first);
         }
         for event in engine.poll_events() {
-            if matches!(event, EngineEvent::TransitionStarted { .. }) && !progress.request_submitted {
+            if matches!(event, EngineEvent::TransitionStarted { .. }) && !progress.request_submitted
+            {
                 progress.automatic_before_request = true;
             }
             on_event(frame_end, &event);
         }
         for trace in trace_rx.try_iter() {
             match &trace {
-                NavigationTrace::Accepted { generation, action: trace_action, render_frame, .. }
-                    if *trace_action == action.nav() => {
-                        progress.accepted_generation = Some(*generation);
-                        progress.accepted_render_frame = Some(*render_frame);
-                    }
+                NavigationTrace::Accepted {
+                    generation,
+                    action: trace_action,
+                    render_frame,
+                    ..
+                } if *trace_action == action.nav() => {
+                    progress.accepted_generation = Some(*generation);
+                    progress.accepted_render_frame = Some(*render_frame);
+                }
                 NavigationTrace::PlanApplied { generation, .. }
-                    if Some(*generation) == progress.accepted_generation => progress.planned = true,
-                NavigationTrace::TransitionStarted { generation, render_frame, previous_playhead, .. }
-                    if Some(*generation) == progress.accepted_generation => {
-                        progress.transition_started = true;
-                        progress.transition_frame = Some(*render_frame);
-                        progress.transition_active_playhead = Some(*previous_playhead);
-                        progress.transition_wall = Some(Instant::now());
-                    }
+                    if Some(*generation) == progress.accepted_generation =>
+                {
+                    progress.planned = true
+                }
+                NavigationTrace::TransitionStarted {
+                    generation,
+                    render_frame,
+                    previous_playhead,
+                    ..
+                } if Some(*generation) == progress.accepted_generation => {
+                    progress.transition_started = true;
+                    progress.transition_frame = Some(*render_frame);
+                    progress.transition_active_playhead = Some(*previous_playhead);
+                    progress.transition_wall = Some(Instant::now());
+                }
                 NavigationTrace::FadeCompleted { generation, .. }
-                    if Some(*generation) == progress.accepted_generation => progress.fade_completed = true,
+                    if Some(*generation) == progress.accepted_generation =>
+                {
+                    progress.fade_completed = true
+                }
                 _ => {}
             }
             on_trace(&trace);
@@ -275,8 +373,11 @@ fn render_capture(
         rendered = frame_end;
         if realtime && capture_end > capture_first {
             let deadline = next_deadline.get_or_insert_with(Instant::now);
-            *deadline += Duration::from_secs_f64((capture_end - capture_first) as f64 / sample_rate as f64);
-            if let Some(wait) = deadline.checked_duration_since(Instant::now()) { std::thread::sleep(wait); }
+            *deadline +=
+                Duration::from_secs_f64((capture_end - capture_first) as f64 / sample_rate as f64);
+            if let Some(wait) = deadline.checked_duration_since(Instant::now()) {
+                std::thread::sleep(wait);
+            }
         }
     }
     progress.rendered_end_frame = rendered;
@@ -293,31 +394,55 @@ fn main() {
 fn run() -> Result<(), String> {
     let args = parse_args()?;
     for path in &args.files {
-        if !path.is_file() { return Err(format!("input is not a readable file: {}", path.display())); }
+        if !path.is_file() {
+            return Err(format!("input is not a readable file: {}", path.display()));
+        }
     }
     if args.cache_dir.exists() {
-        if !args.cache_dir.is_dir() { return Err("--cache-dir exists but is not a directory".into()); }
-        if !args.reuse_cache && std::fs::read_dir(&args.cache_dir).map_err(|e| e.to_string())?.next().is_some() {
+        if !args.cache_dir.is_dir() {
+            return Err("--cache-dir exists but is not a directory".into());
+        }
+        if !args.reuse_cache
+            && std::fs::read_dir(&args.cache_dir)
+                .map_err(|e| e.to_string())?
+                .next()
+                .is_some()
+        {
             return Err("--cache-dir must be empty for this acceptance run".into());
         }
     } else {
         std::fs::create_dir_all(&args.cache_dir)
             .map_err(|e| format!("create cache directory: {e}"))?;
     }
-    let parent = args.output.parent().filter(|p| !p.as_os_str().is_empty())
+    let parent = args
+        .output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    if !parent.is_dir() { return Err("--output parent directory does not exist".into()); }
+    if !parent.is_dir() {
+        return Err("--output parent directory does not exist".into());
+    }
 
     let mut options = EngineOptions {
-        rate: args.rate, pitch_mode: PitchMode::Preserve, fade_bars: 4,
-        output_sample_rate: args.sample_rate, cache_dir: args.cache_dir.clone(),
-        loop_playlist: false, ..EngineOptions::default()
+        rate: args.rate,
+        pitch_mode: PitchMode::Preserve,
+        fade_bars: 4,
+        output_sample_rate: args.sample_rate,
+        cache_dir: args.cache_dir.clone(),
+        loop_playlist: false,
+        ..EngineOptions::default()
     };
     if let Some(file) = &args.engine_options {
-        let header: Value = serde_json::from_slice(&std::fs::read(file).map_err(|e| e.to_string())?)
-            .map_err(|e| format!("read captured engine options: {e}"))?;
-        options = serde_json::from_value(header.get("options").cloned()
-            .ok_or("captured header has no options")?).map_err(|e| format!("captured options: {e}"))?;
+        let header: Value =
+            serde_json::from_slice(&std::fs::read(file).map_err(|e| e.to_string())?)
+                .map_err(|e| format!("read captured engine options: {e}"))?;
+        options = serde_json::from_value(
+            header
+                .get("options")
+                .cloned()
+                .ok_or("captured header has no options")?,
+        )
+        .map_err(|e| format!("captured options: {e}"))?;
         if options.output_sample_rate != args.sample_rate {
             return Err("captured options and --sample-rate differ".into());
         }
@@ -325,8 +450,14 @@ fn run() -> Result<(), String> {
     }
     let prepared = prepare_tracks_parallel(&options, &args.files, 1)
         .map_err(|e| format!("prepare real input: {e}"))?;
-    if prepared.len() != 2 { return Err("prepare did not return both input tracks".into()); }
-    let marker_json: Vec<Value> = prepared.iter().enumerate().map(|(index, track)| track_marker_json(index, track)).collect();
+    if prepared.len() != 2 {
+        return Err("prepare did not return both input tracks".into());
+    }
+    let marker_json: Vec<Value> = prepared
+        .iter()
+        .enumerate()
+        .map(|(index, track)| track_marker_json(index, track))
+        .collect();
     let initial_playhead = prepared[0].first_downbeat_out;
     let request_frame = requested_frame(&args, &prepared[0])?;
     if request_frame >= prepared[0].outro_start_out {
@@ -335,11 +466,18 @@ fn run() -> Result<(), String> {
     if matches!(args.action, Action::Prev) {
         return Err("--action prev needs a prior deck, which a two-file fresh from_prepared run does not have; use next or restart".into());
     }
-    let input_hashes: Vec<String> = args.files.iter().map(|path| sha256_file(path))
+    let input_hashes: Vec<String> = args
+        .files
+        .iter()
+        .map(|path| sha256_file(path))
         .collect::<Result<_, _>>()?;
     let local_tempo = funkot_core::analysis::analyze_local_tempo(
-        &prepared[0].samples.to_vec(), request_frame, args.sample_rate, options.target_bpm(),
-    ).map(|t| json!({"bpm": t.bpm, "in_transition_range": t.in_transition_range}));
+        &prepared[0].samples.to_vec(),
+        request_frame,
+        args.sample_rate,
+        options.target_bpm(),
+    )
+    .map(|t| json!({"bpm": t.bpm, "in_transition_range": t.in_transition_range}));
 
     let bar_frames = options.bar_frames().round() as u64;
     let capture = match args.full_until_frame {
@@ -373,14 +511,24 @@ fn run() -> Result<(), String> {
         local_fade_deadline(request_frame, bar_frames)?
     };
     let progress = render_capture(
-        &mut engine, &trace_rx, args.action, initial_playhead, request_frame, capture, fade_deadline,
-        args.chunk, args.realtime, args.sample_rate,
+        &mut engine,
+        &trace_rx,
+        args.action,
+        initial_playhead,
+        request_frame,
+        capture,
+        fade_deadline,
+        args.chunk,
+        args.realtime,
+        args.sample_rate,
         |samples| {
             inspect_samples(samples, &mut finite, &mut peak, &mut over_one);
             write_samples(&mut wav, samples)
         },
         |elapsed, frames| durations.push((elapsed, frames)),
-        |frame_end, event| events.push(json!({"frame_observed_after_render": frame_end, "event": event_json(event, &args.files)})),
+        |frame_end, event| {
+            events.push(json!({"frame_observed_after_render": frame_end, "event": event_json(event, &args.files)}))
+        },
         |trace| navigation_trace.push(serde_json::to_value(trace).expect("trace is serializable")),
     )?;
     wav.finalize().map_err(|e| format!("finalize WAV: {e}"))?;
@@ -391,7 +539,9 @@ fn run() -> Result<(), String> {
     let wav_file = wav_path.display().to_string();
     let attribution = if manual_diagnostic.is_null() {
         "observed_after_request_pending_manual_plan_proof"
-    } else { "manual_plan_confirmed" };
+    } else {
+        "manual_plan_confirmed"
+    };
     let measurement = json!({
         "schema": 1,
         "runtime": {"core_revision": std::hint::black_box(BUILD_PROVENANCE).strip_prefix("FUNKOT_REPLAY_CORE_REVISION:").and_then(|s| s.strip_suffix(":END")).filter(|s| !s.is_empty())},
@@ -433,7 +583,9 @@ fn run() -> Result<(), String> {
     std::fs::write(&json_path, serde_json::to_vec_pretty(&measurement).unwrap())
         .map_err(|e| format!("write JSON: {e}"))?;
     println!("wrote {} and {}", wav_path.display(), json_path.display());
-    if let Some(error) = outcome { return Err(error.message().into()); }
+    if let Some(error) = outcome {
+        return Err(error.message().into());
+    }
     Ok(())
 }
 
@@ -441,8 +593,12 @@ fn requested_frame(args: &Args, first: &PreparedTrack) -> Result<u64, String> {
     match (args.at_frame, args.at_seconds, args.before_outro_seconds) {
         (Some(frame), None, None) => Ok(frame),
         (None, Some(at), None) => Ok((at * args.sample_rate as f64).round() as u64),
-        (None, None, Some(before)) => Ok(first.outro_start_out.saturating_sub((before * args.sample_rate as f64).round() as u64)),
-        _ => Err("provide exactly one of --at-frame, --at-seconds, or --before-outro-seconds".into()),
+        (None, None, Some(before)) => Ok(first
+            .outro_start_out
+            .saturating_sub((before * args.sample_rate as f64).round() as u64)),
+        _ => {
+            Err("provide exactly one of --at-frame, --at-seconds, or --before-outro-seconds".into())
+        }
     }
 }
 
@@ -466,9 +622,15 @@ fn track_marker_json(index: usize, track: &PreparedTrack) -> Value {
 
 fn event_json(event: &EngineEvent, files: &[PathBuf; 2]) -> Value {
     match event {
-        EngineEvent::TrackStarted { index, path, .. } => json!({"kind": "track_started", "index": index, "track_id": track_index(path, files)}),
-        EngineEvent::TransitionStarted { from, to, .. } => json!({"kind": "transition_started", "from_track_id": track_index(from, files), "to_track_id": track_index(to, files)}),
-        EngineEvent::TrackFailed { path, .. } => json!({"kind": "track_failed", "track_id": track_index(path, files)}),
+        EngineEvent::TrackStarted { index, path, .. } => {
+            json!({"kind": "track_started", "index": index, "track_id": track_index(path, files)})
+        }
+        EngineEvent::TransitionStarted { from, to, .. } => {
+            json!({"kind": "transition_started", "from_track_id": track_index(from, files), "to_track_id": track_index(to, files)})
+        }
+        EngineEvent::TrackFailed { path, .. } => {
+            json!({"kind": "track_failed", "track_id": track_index(path, files)})
+        }
         EngineEvent::Finished => json!({"kind": "finished"}),
     }
 }
@@ -477,29 +639,58 @@ fn track_index(path: &Path, files: &[PathBuf; 2]) -> Option<usize> {
     files.iter().position(|candidate| candidate == path)
 }
 
-fn create_wav(path: &Path, sample_rate: u32) -> Result<hound::WavWriter<std::io::BufWriter<std::fs::File>>, String> {
-    hound::WavWriter::create(path, hound::WavSpec { channels: 2, sample_rate, bits_per_sample: 32, sample_format: hound::SampleFormat::Float })
-        .map_err(|e| format!("create WAV: {e}"))
+fn create_wav(
+    path: &Path,
+    sample_rate: u32,
+) -> Result<hound::WavWriter<std::io::BufWriter<std::fs::File>>, String> {
+    hound::WavWriter::create(
+        path,
+        hound::WavSpec {
+            channels: 2,
+            sample_rate,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        },
+    )
+    .map_err(|e| format!("create WAV: {e}"))
 }
 
-fn write_samples(writer: &mut hound::WavWriter<std::io::BufWriter<std::fs::File>>, samples: &[f32]) -> Result<(), String> {
-    for &sample in samples { writer.write_sample(sample).map_err(|e| format!("write WAV: {e}"))?; }
+fn write_samples(
+    writer: &mut hound::WavWriter<std::io::BufWriter<std::fs::File>>,
+    samples: &[f32],
+) -> Result<(), String> {
+    for &sample in samples {
+        writer
+            .write_sample(sample)
+            .map_err(|e| format!("write WAV: {e}"))?;
+    }
     Ok(())
 }
 
 fn inspect_samples(samples: &[f32], finite: &mut bool, peak: &mut f32, over_one: &mut u64) {
     for &sample in samples {
         *finite &= sample.is_finite();
-        if sample.is_finite() { *peak = (*peak).max(sample.abs()); }
-        if sample.abs() > 1.0 { *over_one += 1; }
+        if sample.is_finite() {
+            *peak = (*peak).max(sample.abs());
+        }
+        if sample.abs() > 1.0 {
+            *over_one += 1;
+        }
     }
 }
 
 fn render_stats(durations: &[(Duration, usize)], sample_rate: u32) -> Value {
-    let mut micros: Vec<u64> = durations.iter().map(|(d, _)| d.as_micros() as u64).collect();
+    let mut micros: Vec<u64> = durations
+        .iter()
+        .map(|(d, _)| d.as_micros() as u64)
+        .collect();
     micros.sort_unstable();
     let percentile = |numerator: usize| -> u64 {
-        if micros.is_empty() { 0 } else { micros[(micros.len() - 1) * numerator / 100] }
+        if micros.is_empty() {
+            0
+        } else {
+            micros[(micros.len() - 1) * numerator / 100]
+        }
     };
     json!({"count": micros.len(), "max_us": micros.last().copied().unwrap_or(0),
         "p50_us": percentile(50), "p99_us": percentile(99),
@@ -508,35 +699,104 @@ fn render_stats(durations: &[(Duration, usize)], sample_rate: u32) -> Value {
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut files = Vec::new(); let mut cache_dir = None; let mut output = None;
-    let mut at_frame = None; let mut at_seconds = None; let mut before_outro_seconds = None;
-    let mut sample_rate = 44_100u32; let mut rate = 1.10f64; let mut chunk = 1024usize;
-    let mut realtime = false; let mut action = Action::Next;
-    let mut reuse_cache = false; let mut engine_options = None; let mut full_until_frame = None;
+    let mut files = Vec::new();
+    let mut cache_dir = None;
+    let mut output = None;
+    let mut at_frame = None;
+    let mut at_seconds = None;
+    let mut before_outro_seconds = None;
+    let mut sample_rate = 44_100u32;
+    let mut rate = 1.10f64;
+    let mut chunk = 1024usize;
+    let mut realtime = false;
+    let mut action = Action::Next;
+    let mut reuse_cache = false;
+    let mut engine_options = None;
+    let mut full_until_frame = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--cache-dir" => cache_dir = Some(PathBuf::from(next_value("--cache-dir", &mut args)?)),
             "--reuse-cache" => reuse_cache = true,
-            "--engine-options" => engine_options = Some(PathBuf::from(next_value("--engine-options", &mut args)?)),
+            "--engine-options" => {
+                engine_options = Some(PathBuf::from(next_value("--engine-options", &mut args)?))
+            }
             "--output" => output = Some(PathBuf::from(next_value("--output", &mut args)?)),
-            "--full-until-frame" => full_until_frame = Some(next_value("--full-until-frame", &mut args)?.parse().map_err(|_| "invalid --full-until-frame")?),
-            "--at-frame" => at_frame = Some(next_value("--at-frame", &mut args)?.parse().map_err(|_| "invalid --at-frame")?),
-            "--at-seconds" => at_seconds = Some(parse_positive("--at-seconds", &next_value("--at-seconds", &mut args)?)?),
-            "--before-outro-seconds" => before_outro_seconds = Some(parse_positive("--before-outro-seconds", &next_value("--before-outro-seconds", &mut args)?)?),
-            "--sample-rate" => sample_rate = next_value("--sample-rate", &mut args)?.parse().map_err(|_| "invalid --sample-rate")?,
+            "--full-until-frame" => {
+                full_until_frame = Some(
+                    next_value("--full-until-frame", &mut args)?
+                        .parse()
+                        .map_err(|_| "invalid --full-until-frame")?,
+                )
+            }
+            "--at-frame" => {
+                at_frame = Some(
+                    next_value("--at-frame", &mut args)?
+                        .parse()
+                        .map_err(|_| "invalid --at-frame")?,
+                )
+            }
+            "--at-seconds" => {
+                at_seconds = Some(parse_positive(
+                    "--at-seconds",
+                    &next_value("--at-seconds", &mut args)?,
+                )?)
+            }
+            "--before-outro-seconds" => {
+                before_outro_seconds = Some(parse_positive(
+                    "--before-outro-seconds",
+                    &next_value("--before-outro-seconds", &mut args)?,
+                )?)
+            }
+            "--sample-rate" => {
+                sample_rate = next_value("--sample-rate", &mut args)?
+                    .parse()
+                    .map_err(|_| "invalid --sample-rate")?
+            }
             "--rate" => rate = parse_positive("--rate", &next_value("--rate", &mut args)?)?,
-            "--chunk" => chunk = next_value("--chunk", &mut args)?.parse().map_err(|_| "invalid --chunk")?,
+            "--chunk" => {
+                chunk = next_value("--chunk", &mut args)?
+                    .parse()
+                    .map_err(|_| "invalid --chunk")?
+            }
             "--realtime" => realtime = true,
-            "--action" => action = match next_value("--action", &mut args)?.as_str() { "next" => Action::Next, "restart" => Action::Restart, "prev" => Action::Prev, _ => return Err("--action must be next, restart, or prev".into()) },
+            "--action" => {
+                action = match next_value("--action", &mut args)?.as_str() {
+                    "next" => Action::Next,
+                    "restart" => Action::Restart,
+                    "prev" => Action::Prev,
+                    _ => return Err("--action must be next, restart, or prev".into()),
+                }
+            }
             "-h" | "--help" => return Err(usage().into()),
-            flag if flag.starts_with('-') => return Err(format!("unknown option: {flag}\n\n{}", usage())),
+            flag if flag.starts_with('-') => {
+                return Err(format!("unknown option: {flag}\n\n{}", usage()))
+            }
             file => files.push(PathBuf::from(file)),
         }
     }
-    if files.len() != 2 { return Err(format!("need exactly two input files\n\n{}", usage())); }
-    if sample_rate == 0 || chunk == 0 { return Err("--sample-rate and --chunk must be > 0".into()); }
-    Ok(Args { files: [files.remove(0), files.remove(0)], cache_dir: cache_dir.ok_or("--cache-dir is required")?, output: output.ok_or("--output is required")?, at_frame, at_seconds, before_outro_seconds, sample_rate, rate, chunk, realtime, action, reuse_cache, engine_options, full_until_frame })
+    if files.len() != 2 {
+        return Err(format!("need exactly two input files\n\n{}", usage()));
+    }
+    if sample_rate == 0 || chunk == 0 {
+        return Err("--sample-rate and --chunk must be > 0".into());
+    }
+    Ok(Args {
+        files: [files.remove(0), files.remove(0)],
+        cache_dir: cache_dir.ok_or("--cache-dir is required")?,
+        output: output.ok_or("--output is required")?,
+        at_frame,
+        at_seconds,
+        before_outro_seconds,
+        sample_rate,
+        rate,
+        chunk,
+        realtime,
+        action,
+        reuse_cache,
+        engine_options,
+        full_until_frame,
+    })
 }
 
 fn next_value<I: Iterator<Item = String>>(name: &str, args: &mut I) -> Result<String, String> {
@@ -544,8 +804,14 @@ fn next_value<I: Iterator<Item = String>>(name: &str, args: &mut I) -> Result<St
 }
 
 fn parse_positive(name: &str, value: &str) -> Result<f64, String> {
-    let parsed: f64 = value.parse().map_err(|_| format!("invalid {name}: {value}"))?;
-    if parsed.is_finite() && parsed >= 0.0 { Ok(parsed) } else { Err(format!("{name} must be finite and >= 0")) }
+    let parsed: f64 = value
+        .parse()
+        .map_err(|_| format!("invalid {name}: {value}"))?;
+    if parsed.is_finite() && parsed >= 0.0 {
+        Ok(parsed)
+    } else {
+        Err(format!("{name} must be finite and >= 0"))
+    }
 }
 
 fn usage() -> &'static str {
@@ -567,48 +833,72 @@ mod tests {
     use std::sync::Arc;
 
     fn prepared_tracks(frames: u64) -> Vec<PreparedTrack> {
-        (0..2usize).map(|index| {
-            let mut samples = Vec::with_capacity(frames as usize * 2);
-            for frame in 0..frames {
-                let sample = ((frame + index as u64 * 17) % 97) as f32 / 97.0 - 0.5;
-                samples.extend([sample, -sample]);
-            }
-            PreparedTrack {
-                path: PathBuf::from(format!("replay-{index}.wav")),
-                playlist_index: index,
-                samples: Arc::new(funkot_core::pcm::Pcm::from(samples)),
-                frames,
-                first_downbeat_out: 7,
-                outro_start_out: frames.saturating_sub(4_000),
-                outro_end_anchored_out: frames.saturating_sub(4_000),
-                intro_bars: 8,
-                outro_bars: 8,
-                gain_linear: 1.0,
-                preview: false,
-                head_only: false,
-            }
-        }).collect()
+        (0..2usize)
+            .map(|index| {
+                let mut samples = Vec::with_capacity(frames as usize * 2);
+                for frame in 0..frames {
+                    let sample = ((frame + index as u64 * 17) % 97) as f32 / 97.0 - 0.5;
+                    samples.extend([sample, -sample]);
+                }
+                PreparedTrack {
+                    path: PathBuf::from(format!("replay-{index}.wav")),
+                    playlist_index: index,
+                    samples: Arc::new(funkot_core::pcm::Pcm::from(samples)),
+                    frames,
+                    first_downbeat_out: 7,
+                    outro_start_out: frames.saturating_sub(4_000),
+                    outro_end_anchored_out: frames.saturating_sub(4_000),
+                    intro_bars: 8,
+                    outro_bars: 8,
+                    gain_linear: 1.0,
+                    preview: false,
+                    head_only: false,
+                }
+            })
+            .collect()
     }
 
     fn test_options() -> EngineOptions {
-        EngineOptions { output_sample_rate: 1_000, rate: 1.0, fade_bars: 1, ..EngineOptions::default() }
+        EngineOptions {
+            output_sample_rate: 1_000,
+            rate: 1.0,
+            fade_bars: 1,
+            ..EngineOptions::default()
+        }
     }
 
-    fn render_test(window: CaptureWindow, request_frame: u64, frames: u64) -> (CaptureProgress, Vec<f32>) {
+    fn render_test(
+        window: CaptureWindow,
+        request_frame: u64,
+        frames: u64,
+    ) -> (CaptureProgress, Vec<f32>) {
         let options = test_options();
         let fade_deadline = local_fade_deadline(request_frame, options.bar_frames().round() as u64)
             .expect("synthetic fade deadline");
-        let mut engine = Engine::from_prepared(options, prepared_tracks(frames)).expect("synthetic engine");
+        let mut engine =
+            Engine::from_prepared(options, prepared_tracks(frames)).expect("synthetic engine");
         let trace_rx = engine.enable_navigation_trace(32);
         let mut output = Vec::new();
         let progress = render_capture(
-            &mut engine, &trace_rx, Action::Next, 7, request_frame, window, fade_deadline,
-            127, false, 1_000,
-            |samples| { output.extend_from_slice(samples); Ok(()) },
+            &mut engine,
+            &trace_rx,
+            Action::Next,
+            7,
+            request_frame,
+            window,
+            fade_deadline,
+            127,
+            false,
+            1_000,
+            |samples| {
+                output.extend_from_slice(samples);
+                Ok(())
+            },
             |_, _| {},
             |_, _| {},
             |_| {},
-        ).expect("synthetic render");
+        )
+        .expect("synthetic render");
         (progress, output)
     }
 
@@ -618,7 +908,10 @@ mod tests {
         let (progress, output) = render_test(window, 37, 24_000);
 
         assert_eq!(progress.rendered_end_frame, window.end);
-        assert_eq!(progress.wav_frame_zero_active_playhead_frame, Some(window.start));
+        assert_eq!(
+            progress.wav_frame_zero_active_playhead_frame,
+            Some(window.start)
+        );
         assert_eq!(progress.wav_frame_zero_render_frame, Some(0));
         assert_eq!(progress.captured_frames, window.end - window.start);
         assert_eq!(output.len(), ((window.end - window.start) * 2) as usize);
@@ -627,7 +920,9 @@ mod tests {
         assert!(progress.planned);
         assert!(progress.transition_started);
         assert!(progress.fade_completed);
-        assert!(progress.transition_active_playhead.is_some_and(|frame| frame >= 37));
+        assert!(progress
+            .transition_active_playhead
+            .is_some_and(|frame| frame >= 37));
         assert_eq!(replay_failure(&progress, window, 37, true), None);
     }
 
@@ -635,11 +930,15 @@ mod tests {
     fn local_capture_keeps_its_requested_interval() {
         let options = test_options();
         let request = 6_000;
-        let window = CaptureWindow::local(request, options.bar_frames().round() as u64).expect("local window");
+        let window = CaptureWindow::local(request, options.bar_frames().round() as u64)
+            .expect("local window");
         let (progress, output) = render_test(window, request, 100_000);
 
         assert_eq!(progress.rendered_end_frame, window.end);
-        assert_eq!(progress.wav_frame_zero_active_playhead_frame, Some(window.start));
+        assert_eq!(
+            progress.wav_frame_zero_active_playhead_frame,
+            Some(window.start)
+        );
         assert_eq!(progress.wav_frame_zero_render_frame, Some(window.start - 7));
         assert_eq!(progress.captured_frames, window.end - window.start);
         assert_eq!(output.len(), ((window.end - window.start) * 2) as usize);
@@ -657,7 +956,10 @@ mod tests {
         assert!(progress.planned);
         assert!(progress.transition_started);
         assert!(!progress.fade_completed);
-        assert_eq!(replay_failure(&progress, window, 37, true), Some(ReplayFailure::FadeNotCompleted));
+        assert_eq!(
+            replay_failure(&progress, window, 37, true),
+            Some(ReplayFailure::FadeNotCompleted)
+        );
     }
 
     #[test]
@@ -667,20 +969,46 @@ mod tests {
 
         assert!(progress.engine_exhausted);
         assert!(progress.rendered_end_frame < window.end);
-        assert_eq!(replay_failure(&progress, window, 10, true), Some(ReplayFailure::EngineEndedBeforeEndpoint));
+        assert_eq!(
+            replay_failure(&progress, window, 10, true),
+            Some(ReplayFailure::EngineEndedBeforeEndpoint)
+        );
     }
 
     #[test]
     fn invalid_windows_and_riff_lengths_are_rejected_before_wav_creation() {
-        assert!(CaptureWindow::full(7, 6, 8).is_err(), "request cannot predate the initial playhead");
-        assert!(CaptureWindow::full(7, 7, 7).is_err(), "full end must follow the request");
-        assert!(CaptureWindow::local(u64::MAX, 1).is_err(), "local endpoint overflow must fail");
-        assert!(CaptureWindow::local(0, u64::MAX).is_err(), "local bar multiplication must not wrap");
-        assert!(local_fade_deadline(0, u64::MAX).is_err(), "fade deadline multiplication must not wrap");
+        assert!(
+            CaptureWindow::full(7, 6, 8).is_err(),
+            "request cannot predate the initial playhead"
+        );
+        assert!(
+            CaptureWindow::full(7, 7, 7).is_err(),
+            "full end must follow the request"
+        );
+        assert!(
+            CaptureWindow::local(u64::MAX, 1).is_err(),
+            "local endpoint overflow must fail"
+        );
+        assert!(
+            CaptureWindow::local(0, u64::MAX).is_err(),
+            "local bar multiplication must not wrap"
+        );
+        assert!(
+            local_fade_deadline(0, u64::MAX).is_err(),
+            "fade deadline multiplication must not wrap"
+        );
 
-        let largest = CaptureWindow { start: 0, end: MAX_RIFF_F32_STEREO_FRAMES, full_replay: true };
+        let largest = CaptureWindow {
+            start: 0,
+            end: MAX_RIFF_F32_STEREO_FRAMES,
+            full_replay: true,
+        };
         assert!(validate_riff_capture(largest).is_ok());
-        let too_large = CaptureWindow { start: 0, end: MAX_RIFF_F32_STEREO_FRAMES + 1, full_replay: true };
+        let too_large = CaptureWindow {
+            start: 0,
+            end: MAX_RIFF_F32_STEREO_FRAMES + 1,
+            full_replay: true,
+        };
         assert!(validate_riff_capture(too_large).is_err());
     }
 }

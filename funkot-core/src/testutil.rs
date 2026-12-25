@@ -138,8 +138,8 @@ pub fn synth_track_with_options(opt: SynthOptions) -> AudioBuffer {
     let intro_beats = (opt.intro_bars as usize) * BEATS_PER_BAR as usize;
     let main_sparse_end =
         intro_end + bar_frames * (opt.main_sparse_bars.min(opt.main_bars) as usize);
-    let main_sparse_after = intro_end
-        + bar_frames * (opt.main_sparse_after_bars.min(opt.main_bars) as usize);
+    let main_sparse_after =
+        intro_end + bar_frames * (opt.main_sparse_after_bars.min(opt.main_bars) as usize);
     let shout_bars = opt.intro_end_shout_bars.min(opt.intro_bars) as usize;
     let shout_start = intro_end.saturating_sub(bar_frames * shout_bars);
     let plateau_bars = opt
@@ -328,8 +328,8 @@ pub fn write_wav_file(file: std::fs::File, buffer: &AudioBuffer) -> std::io::Res
         bits_per_sample: 16,
         sample_format: hound::SampleFormat::Int,
     };
-    let mut writer =
-        hound::WavWriter::new(std::io::BufWriter::new(file), spec).map_err(|e| std::io::Error::other(e.to_string()))?;
+    let mut writer = hound::WavWriter::new(std::io::BufWriter::new(file), spec)
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
     for &s in &buffer.samples {
         let clamped = s.clamp(-1.0, 1.0);
         let sample = (clamped * f32::from(i16::MAX)) as i16;

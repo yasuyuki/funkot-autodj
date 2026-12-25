@@ -23,12 +23,18 @@ impl Pcm {
             .iter()
             .filter(|s| s.is_finite())
             .fold(0.0f32, |peak, s| peak.max(s.abs()));
-        let scale = if peak > 0.0 { peak / f32::from(i16::MAX) } else { 1.0 / f32::from(i16::MAX) };
+        let scale = if peak > 0.0 {
+            peak / f32::from(i16::MAX)
+        } else {
+            1.0 / f32::from(i16::MAX)
+        };
         let data = samples
             .iter()
             .map(|&s| {
                 let s = if s.is_finite() { s } else { 0.0 };
-                (s / scale).round().clamp(-f32::from(i16::MAX), f32::from(i16::MAX)) as i16
+                (s / scale)
+                    .round()
+                    .clamp(-f32::from(i16::MAX), f32::from(i16::MAX)) as i16
             })
             .collect();
         Self { data, scale }
@@ -64,7 +70,10 @@ impl Pcm {
     }
 
     pub fn to_f32(&self, range: Range<usize>) -> Vec<f32> {
-        self.data[range].iter().map(|&s| f32::from(s) * self.scale).collect()
+        self.data[range]
+            .iter()
+            .map(|&s| f32::from(s) * self.scale)
+            .collect()
     }
 
     pub fn to_vec(&self) -> Vec<f32> {
@@ -153,7 +162,10 @@ mod tests {
         let peak = samples.iter().fold(0.0f32, |p, s| p.max(s.abs()));
         let step = peak / f32::from(i16::MAX);
         for (i, &s) in samples.iter().enumerate() {
-            assert!((pcm.at(i) - s).abs() <= step * 0.5 + f32::EPSILON * peak, "sample {i}");
+            assert!(
+                (pcm.at(i) - s).abs() <= step * 0.5 + f32::EPSILON * peak,
+                "sample {i}"
+            );
         }
         assert_eq!(pcm.len(), samples.len());
     }

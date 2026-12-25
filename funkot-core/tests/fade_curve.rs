@@ -1,4 +1,3 @@
-
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -83,7 +82,11 @@ fn stereo_tone_track(
         samples.push((f64::from(amp) * (2.0 * PI * left_hz * t).sin()) as f32);
         samples.push((f64::from(amp) * (2.0 * PI * right_hz * t).sin()) as f32);
     }
-    funkot_core::decode::AudioBuffer { sample_rate: sr, frames: frames as u64, samples }
+    funkot_core::decode::AudioBuffer {
+        sample_rate: sr,
+        frames: frames as u64,
+        samples,
+    }
 }
 
 fn channel_tone_track(
@@ -531,17 +534,22 @@ fn prev_deck_hard_stop_no_residual_after_fade_out() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-
 fn adjacent_delta(samples: &[f32], frame: usize) -> f32 {
     let i = frame * 2;
-    (samples[i] - samples[i - 2]).abs().max((samples[i + 1] - samples[i - 1]).abs())
+    (samples[i] - samples[i - 2])
+        .abs()
+        .max((samples[i + 1] - samples[i - 1]).abs())
 }
 
 fn sine_adjacent_delta_bound(freq_hz: f64, sr: u32, amp: f32) -> f32 {
     (2.0 * f64::from(amp) * (std::f64::consts::PI * freq_hz / f64::from(sr)).sin()) as f32
 }
 
-fn handoff_metrics(samples: &[f32], center: usize, span: usize) -> (f32, f32, f32, f32, f32, f32, bool) {
+fn handoff_metrics(
+    samples: &[f32],
+    center: usize,
+    span: usize,
+) -> (f32, f32, f32, f32, f32, f32, bool) {
     let window = 4096usize;
     let ordinary_start = center.saturating_sub(span + window);
     let ordinary_end = center.saturating_sub(span + 1);
@@ -550,10 +558,14 @@ fn handoff_metrics(samples: &[f32], center: usize, span: usize) -> (f32, f32, f3
     let mut over = 0usize;
     let mut finite = true;
     for (i, &sample) in samples.iter().enumerate() {
-        if !sample.is_finite() { finite = false; }
+        if !sample.is_finite() {
+            finite = false;
+        }
         let a = sample.abs();
         peak = peak.max(a);
-        if a > 1.0 { over += 1; }
+        if a > 1.0 {
+            over += 1;
+        }
         if i % 2 == 0 && i / 2 > ordinary_start && i / 2 <= ordinary_end {
             ordinary.push(adjacent_delta(samples, i / 2));
         }
@@ -570,7 +582,15 @@ fn handoff_metrics(samples: &[f32], center: usize, span: usize) -> (f32, f32, f3
     eprintln!(
         "handoff span={span} start={start:.7} central={central:.7} end={end:.7} handoff_max={handoff_max:.7} normal_p99={p99:.7} normal_max={normal_max:.7} peak={peak:.7} over={over} finite={finite}",
     );
-    (start, central, end, handoff_max, p99, normal_max, finite && over == 0)
+    (
+        start,
+        central,
+        end,
+        handoff_max,
+        p99,
+        normal_max,
+        finite && over == 0,
+    )
 }
 
 #[test]
@@ -606,38 +626,71 @@ fn hpf_route_handoff_has_no_central_step_and_is_chunk_independent() {
         head_only_secs: None,
         capture_first_live_provenance: true,
     };
-    let prepared = prepare_tracks_parallel(&options, &[low_path, high_path], 1).expect("prepare once");
+    let prepared =
+        prepare_tracks_parallel(&options, &[low_path, high_path], 1).expect("prepare once");
     let handoff_span = (options.bar_frames() / f64::from(BEATS_PER_BAR)).round() as usize;
     assert!(handoff_span >= 2);
 
     let mut violations = Vec::new();
     for (name, tracks) in [
-        ("low-to-high", vec![prepared[0].clone(), prepared[1].clone()]),
-        ("high-to-low", vec![prepared[1].clone(), prepared[0].clone()]),
+        (
+            "low-to-high",
+            vec![prepared[0].clone(), prepared[1].clone()],
+        ),
+        (
+            "high-to-low",
+            vec![prepared[1].clone(), prepared[0].clone()],
+        ),
     ] {
-        let mut one = Engine::from_prepared(options.clone(), tracks.clone()).expect("1-frame engine");
+        let mut one =
+            Engine::from_prepared(options.clone(), tracks.clone()).expect("1-frame engine");
         let (one_raw, one_t) = render_with_transition_mark(&mut one, 1);
         let mut block = Engine::from_prepared(options.clone(), tracks).expect("block engine");
         let (block_raw, block_t) = render_with_transition_mark(&mut block, 4096);
         assert_eq!(one_t, block_t, "{name}: transition frame");
-        assert_eq!(one_raw, block_raw, "{name}: render must be chunk independent");
+        assert_eq!(
+            one_raw, block_raw,
+            "{name}: render must be chunk independent"
+        );
 
         let center = one_t + (4.0 * options.bar_frames()).round() as usize;
-        assert!(center > handoff_span && center + 2 < one_raw.len() / 2, "{name}: boundary in output");
+        assert!(
+            center > handoff_span && center + 2 < one_raw.len() / 2,
+            "{name}: boundary in output"
+        );
         let (start, central, end, handoff_max, p99, normal_max, healthy) =
             handoff_metrics(&one_raw, center, handoff_span);
-        let tone_slope_bound = sine_adjacent_delta_bound(247.0, sr, amp)
-            + sine_adjacent_delta_bound(988.0, sr, amp);
+        let tone_slope_bound =
+            sine_adjacent_delta_bound(247.0, sr, amp) + sine_adjacent_delta_bound(988.0, sr, amp);
         let blend_slope_allowance = 4.0 * amp / (handoff_span - 1) as f32;
         let fade_frames = center - one_t;
         let envelope_slope_allowance = amp / (fade_frames - 1) as f32;
         let bound = tone_slope_bound + blend_slope_allowance + envelope_slope_allowance;
-        assert!(normal_max <= bound, "{name}: normal delta exceeds analytic bound");
-        if !healthy { violations.push(format!("{name}: non-finite or clipping output")); }
-        if central > bound { violations.push(format!("{name}: central delta={central} exceeds analytic bound={bound}, normal max={normal_max}, p99={p99}")); }
-        if start > bound { violations.push(format!("{name}: handoff-start delta={start} exceeds bound={bound}")); }
-        if end > bound { violations.push(format!("{name}: handoff-end delta={end} exceeds bound={bound}")); }
-        if handoff_max > bound { violations.push(format!("{name}: handoff max delta={handoff_max} exceeds analytic bound={bound}")); }
+        assert!(
+            normal_max <= bound,
+            "{name}: normal delta exceeds analytic bound"
+        );
+        if !healthy {
+            violations.push(format!("{name}: non-finite or clipping output"));
+        }
+        if central > bound {
+            violations.push(format!("{name}: central delta={central} exceeds analytic bound={bound}, normal max={normal_max}, p99={p99}"));
+        }
+        if start > bound {
+            violations.push(format!(
+                "{name}: handoff-start delta={start} exceeds bound={bound}"
+            ));
+        }
+        if end > bound {
+            violations.push(format!(
+                "{name}: handoff-end delta={end} exceeds bound={bound}"
+            ));
+        }
+        if handoff_max > bound {
+            violations.push(format!(
+                "{name}: handoff max delta={handoff_max} exceeds analytic bound={bound}"
+            ));
+        }
         one.stop();
         block.stop();
     }

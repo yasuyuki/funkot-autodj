@@ -1,12 +1,12 @@
 FIRST_LIVE_MUTATIONS = (
     ("first_live_wait_output", "first_live_proofs::waiting_output_all_usize",
-     (("if finished { 0 } else { remaining }", "0"),),
+     (("if finished {", "if true {"),),
      "terminal_preview_eof_keeps_live_loader_render_contract_until_later_ready"),
     ("first_live_occurrence", "first_live_proofs::upgrade_admission_all_facts",
-     (("same_occurrence && target_preview", "true && target_preview"),),
+     (("same_occurrence\n", "true\n"),),
      "upgrade_ignores_wrong_occurrence_identity"),
     ("first_live_stage", "first_live_proofs::upgrade_admission_all_facts",
-     (("same_occurrence && target_preview", "same_occurrence && true"),),
+     (("&& target_preview", "&& true"),),
      "duplicate_full_upgrade_keeps_the_first_full_pcm_and_preview_fade"),
     ("first_live_bridge_stage", "first_live_proofs::upgrade_admission_all_facts",
      (("(!incoming_preview || incoming_extends)", "true"),),
@@ -38,8 +38,8 @@ FIRST_LIVE_ENGINE_MUTATIONS = (
 )
 ENGINE_MUTATION_EDITS = {
     "first_live_stream_identity": (("funkot-core/src/engine.rs",
-        "previous.as_ref().is_none_or(|pcm| std::ptr::eq(pcm.as_ptr(), Arc::as_ptr(&candidate.samples)))",
-        "true"),),
+        "|pcm| std::ptr::eq(pcm.as_ptr(), Arc::as_ptr(&candidate.samples))",
+        "|_| true"),),
     "first_live_receiver": (("funkot-core/src/engine.rs",
                              "_rx: std::mem::replace(&mut self.loader_rx, rx)",
                              "_rx: rx"),),

@@ -168,7 +168,9 @@ pub struct TrackStructure {
 /// same `buffer`; its `first_downbeat` and `intro_bpm` anchor the grid.
 pub fn analyze_structure(buffer: &AudioBuffer, analysis: &TrackAnalysis) -> Result<TrackStructure> {
     if buffer.sample_rate == 0 || buffer.sample_rate != analysis.sample_rate {
-        return Err(Error::Analysis("structure: analysis is for another sample rate".into()));
+        return Err(Error::Analysis(
+            "structure: analysis is for another sample rate".into(),
+        ));
     }
     let frames = track_frame_summaries(buffer);
     let grid = track_grid(&frames, buffer, analysis)?;
@@ -186,14 +188,17 @@ pub fn analyze_structure(buffer: &AudioBuffer, analysis: &TrackAnalysis) -> Resu
     let uncounted: Vec<bool> = (0..grid.bars.len())
         .map(|i| {
             let near = &grid.bars[i.saturating_sub(1)..(i + 2).min(grid.bars.len())];
-            near.iter().any(|b| b.region.is_none() || b.region != grid.bars[i].region)
+            near.iter()
+                .any(|b| b.region.is_none() || b.region != grid.bars[i].region)
         })
         .collect();
     let (_, cuts) = segment(&change, &uncounted);
     let boundaries = cuts
         .iter()
         .map(|&bar| {
-            let phase = grid.bars[bar].region.map_or(0.0, |r| grid.regions[r].phase_confidence);
+            let phase = grid.bars[bar]
+                .region
+                .map_or(0.0, |r| grid.regions[r].phase_confidence);
             PhraseBoundary {
                 bar,
                 frame: grid.bars[bar].start,
@@ -202,7 +207,12 @@ pub fn analyze_structure(buffer: &AudioBuffer, analysis: &TrackAnalysis) -> Resu
         })
         .collect();
     let phrases = phrases(&rows, &cuts);
-    Ok(TrackStructure { bars: grid.bars, tempo_regions: grid.regions, boundaries, phrases })
+    Ok(TrackStructure {
+        bars: grid.bars,
+        tempo_regions: grid.regions,
+        boundaries,
+        phrases,
+    })
 }
 
 struct Grid {
@@ -214,11 +224,20 @@ struct Grid {
 /// energy, each scaled to unit deviation over the track.
 fn onset_strength(frames: &[FrameSummary]) -> Vec<f64> {
     let mut out = vec![0.0; frames.len()];
-    for band in [|f: &FrameSummary| f.low_energy, |f: &FrameSummary| f.high_energy] {
+    for band in [
+        |f: &FrameSummary| f.low_energy,
+        |f: &FrameSummary| f.high_energy,
+    ] {
         let floor = frames.iter().map(band).fold(0.0, f64::max) * 1e-4 + 1e-12;
         let level: Vec<f64> = frames.iter().map(|f| (band(f) + floor).log10()).collect();
         let rise: Vec<f64> = (0..level.len())
-            .map(|i| if i == 0 { 0.0 } else { (level[i] - level[i - 1]).max(0.0) })
+            .map(|i| {
+                if i == 0 {
+                    0.0
+                } else {
+                    (level[i] - level[i - 1]).max(0.0)
+                }
+            })
             .collect();
         let (_, sd) = mean_sd(rise.iter().copied());
         if sd > 0.0 {
@@ -253,7 +272,11 @@ fn tempo_path(onset: &[f64], rate: f64) -> Vec<f64> {
     for w in 0..n_win {
         let first = (w as f64 * TEMPO_HOP_SECS * rate) as i64 - window as i64 / 2;
         let at = |k: usize| {
-            usize::try_from(first + k as i64).ok().and_then(|i| onset.get(i)).copied().unwrap_or(0.0)
+            usize::try_from(first + k as i64)
+                .ok()
+                .and_then(|i| onset.get(i))
+                .copied()
+                .unwrap_or(0.0)
         };
         let mean = (0..window).map(at).sum::<f64>() / window as f64;
         buf.fill(Complex64::default());
@@ -268,7 +291,12 @@ fn tempo_path(onset: &[f64], rate: f64) -> Vec<f64> {
             buf[i].norm() + (buf[i + 1].norm() - buf[i].norm()) * (x - i as f64)
         };
         let mut row: Vec<f64> = (0..n_bpm)
-            .map(|i| [1.0, 2.0, 4.0].iter().map(|h| magnitude(tempo_bpm(i) / 60.0 * h)).sum())
+            .map(|i| {
+                [1.0, 2.0, 4.0]
+                    .iter()
+                    .map(|h| magnitude(tempo_bpm(i) / 60.0 * h))
+                    .sum()
+            })
             .collect();
         let norm = row.iter().map(|v| v * v).sum::<f64>().sqrt();
         if norm > 0.0 {
@@ -293,7 +321,9 @@ fn tempo_path(onset: &[f64], rate: f64) -> Vec<f64> {
         back.push(from);
     }
 
-    let mut at = (0..n_bpm).max_by(|&a, &b| score[a].total_cmp(&score[b])).unwrap_or(0);
+    let mut at = (0..n_bpm)
+        .max_by(|&a, &b| score[a].total_cmp(&score[b]))
+        .unwrap_or(0);
     let mut path = vec![0.0; n_win];
     for w in (0..n_win).rev() {
         path[w] = tempo_bpm(at);
@@ -312,7 +342,9 @@ fn steady_ranges(path: &[f64]) -> Vec<(usize, usize, f64)> {
     let mut runs: Vec<(usize, usize)> = Vec::new();
     for (i, &bpm) in path.iter().enumerate() {
         match runs.last_mut() {
-            Some((s, e)) if (median(&path[*s..*e]) - bpm).abs() <= REGION_BPM_TOLERANCE => *e = i + 1,
+            Some((s, e)) if (median(&path[*s..*e]) - bpm).abs() <= REGION_BPM_TOLERANCE => {
+                *e = i + 1
+            }
             _ => runs.push((i, i + 1)),
         }
     }
@@ -344,7 +376,10 @@ fn fit_half_beats(onset: &[f64], from: usize, to: usize, bpm: f64, rate: f64) ->
         .max_by(|a, b| a.1.norm().total_cmp(&b.1.norm()))
         .unwrap_or((bpm, Complex64::default()));
     let half_beat = 30.0 / best * rate;
-    (best, (-sum.arg() / std::f64::consts::TAU).rem_euclid(1.0) * half_beat)
+    (
+        best,
+        (-sum.arg() / std::f64::consts::TAU).rem_euclid(1.0) * half_beat,
+    )
 }
 
 /// Probability of each half beat of a bar being its first, from where the
@@ -384,7 +419,12 @@ fn phase_probabilities(
     }
     let change = relative_change(&rows, &PHASE_SEGMENT_WINDOWS);
     for (slot, o) in log_odds.iter_mut().enumerate() {
-        let lines: Vec<f64> = change.iter().skip(slot).step_by(SLOTS_PER_BAR).copied().collect();
+        let lines: Vec<f64> = change
+            .iter()
+            .skip(slot)
+            .step_by(SLOTS_PER_BAR)
+            .copied()
+            .collect();
         *o += PHASE_SEGMENT_WEIGHT * segment(&lines, &vec![false; lines.len()]).0;
     }
     let certainty = |full_bars: usize| (n as f64 / (full_bars * SLOTS_PER_BAR) as f64).min(1.0);
@@ -404,7 +444,13 @@ fn pattern_step(at: usize, line: f64, bar: f64) -> usize {
 }
 
 /// Mean onset strength at each step of a bar. Positions are onset samples.
-fn rhythm_pattern(onset: &[f64], line: f64, bar: f64, from: usize, to: usize) -> [f64; PATTERN_STEPS] {
+fn rhythm_pattern(
+    onset: &[f64],
+    line: f64,
+    bar: f64,
+    from: usize,
+    to: usize,
+) -> [f64; PATTERN_STEPS] {
     let mut sum = [0.0; PATTERN_STEPS];
     let mut count = [0usize; PATTERN_STEPS];
     for (i, v) in onset.iter().enumerate().take(to).skip(from) {
@@ -458,7 +504,13 @@ fn fit_pulses(onset: &[f64], from: usize, to: usize, bpm: f64, rate: f64, out: &
         return;
     }
     let (fitted, pulse) = fit_half_beats(onset, from, to, bpm, rate);
-    let fit = PulseFit { from, to, bpm: fitted, half_beat: 30.0 / fitted * rate, pulse };
+    let fit = PulseFit {
+        from,
+        to,
+        bpm: fitted,
+        half_beat: 30.0 / fitted * rate,
+        pulse,
+    };
     if let Some(at) = bar_slip(onset, &fit) {
         fit_pulses(onset, from, at, fitted, rate, out);
         fit_pulses(onset, at, to, fitted, rate, out);
@@ -473,13 +525,21 @@ fn jump_blocks(from: usize, to: usize, half_beat: f64) -> (Vec<usize>, std::ops:
     const MIN_BLOCKS: usize = 2;
     let block = (JUMP_BLOCK_BARS * SLOTS_PER_BAR) as f64 * half_beat;
     let blocks = ((to - from) as f64 / block) as usize;
-    let edges = (0..=blocks).map(|k| from + (k as f64 * block) as usize).collect();
+    let edges = (0..=blocks)
+        .map(|k| from + (k as f64 * block) as usize)
+        .collect();
     (edges, MIN_BLOCKS..(blocks + 1).saturating_sub(MIN_BLOCKS))
 }
 
 /// Where two pulses, each at its own tempo, explain `from..to` much better
 /// than one, and those tempos.
-fn pulse_jump(onset: &[f64], from: usize, to: usize, bpm: f64, rate: f64) -> Option<(usize, f64, f64)> {
+fn pulse_jump(
+    onset: &[f64],
+    from: usize,
+    to: usize,
+    bpm: f64,
+    rate: f64,
+) -> Option<(usize, f64, f64)> {
     let (edges, inner) = jump_blocks(from, to, 30.0 / bpm * rate);
     if inner.is_empty() {
         return None;
@@ -490,8 +550,10 @@ fn pulse_jump(onset: &[f64], from: usize, to: usize, bpm: f64, rate: f64) -> Opt
     let steps = (REGION_BPM_TOLERANCE / JUMP_BPM_STEP) as i32;
     for step in -steps..=steps {
         let bpm = bpm + f64::from(step) * JUMP_BPM_STEP;
-        let readings: Vec<Complex64> =
-            edges.windows(2).map(|e| pulse_sum(onset, e[0], e[1], bpm, rate)).collect();
+        let readings: Vec<Complex64> = edges
+            .windows(2)
+            .map(|e| pulse_sum(onset, e[0], e[1], bpm, rate))
+            .collect();
         let sum: Complex64 = readings.iter().sum();
         whole = whole.max(sum.norm());
         for k in inner.clone() {
@@ -504,7 +566,8 @@ fn pulse_jump(onset: &[f64], from: usize, to: usize, bpm: f64, rate: f64) -> Opt
             }
         }
     }
-    let k = inner.max_by(|&a, &b| (before[a].0 + after[a].0).total_cmp(&(before[b].0 + after[b].0)))?;
+    let k =
+        inner.max_by(|&a, &b| (before[a].0 + after[a].0).total_cmp(&(before[b].0 + after[b].0)))?;
     let split = before[k].0 + after[k].0;
     (split - whole > JUMP_MIN_GAIN * split).then(|| (edges[k], before[k].1, after[k].1))
 }
@@ -514,8 +577,10 @@ fn pulse_jump(onset: &[f64], from: usize, to: usize, bpm: f64, rate: f64) -> Opt
 fn bar_slip(onset: &[f64], fit: &PulseFit) -> Option<usize> {
     let (edges, inner) = jump_blocks(fit.from, fit.to, fit.half_beat);
     let bar = fit.half_beat * SLOTS_PER_BAR as f64;
-    let blocks: Vec<[f64; PATTERN_STEPS]> =
-        edges.windows(2).map(|e| rhythm_pattern(onset, fit.pulse, bar, e[0], e[1])).collect();
+    let blocks: Vec<[f64; PATTERN_STEPS]> = edges
+        .windows(2)
+        .map(|e| rhythm_pattern(onset, fit.pulse, bar, e[0], e[1]))
+        .collect();
     let sum = |blocks: &[[f64; PATTERN_STEPS]]| -> [f64; PATTERN_STEPS] {
         std::array::from_fn(|i| blocks.iter().map(|b| b[i]).sum())
     };
@@ -524,7 +589,10 @@ fn bar_slip(onset: &[f64], fit: &PulseFit) -> Option<usize> {
         .map(|k| {
             let (a, b) = (sum(&blocks[..k]), sum(&blocks[k..]));
             let agreement = pattern_agreement(&a, &b);
-            let slipped = agreement[1..].iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let slipped = agreement[1..]
+                .iter()
+                .copied()
+                .fold(f64::NEG_INFINITY, f64::max);
             // Scaled so that a clean slip in the middle gains 1.
             (4.0 * (slipped - agreement[0]) / most, edges[k])
         })
@@ -555,7 +623,11 @@ fn change_point(onset: &[f64], a: &PulseFit, b: &PulseFit, reach: usize) -> usiz
     best.1
 }
 
-fn track_grid(frames: &[FrameSummary], buffer: &AudioBuffer, analysis: &TrackAnalysis) -> Result<Grid> {
+fn track_grid(
+    frames: &[FrameSummary],
+    buffer: &AudioBuffer,
+    analysis: &TrackAnalysis,
+) -> Result<Grid> {
     let sr = f64::from(buffer.sample_rate);
     let rate = sr / STFT_HOP as f64;
     let total = buffer.frames as f64;
@@ -573,10 +645,25 @@ fn track_grid(frames: &[FrameSummary], buffer: &AudioBuffer, analysis: &TrackAna
     let mut fits: Vec<PulseFit> = Vec::new();
     for (r, &(from, to, bpm)) in ranges.iter().enumerate() {
         let window = |w: usize| w as f64 * TEMPO_HOP_SECS * rate;
-        let start = if r == 0 { to_hop(first_downbeat).max(0.0) } else { window(from) + edge };
-        let end = if r + 1 == ranges.len() { onset.len() as f64 } else { window(to) - edge };
+        let start = if r == 0 {
+            to_hop(first_downbeat).max(0.0)
+        } else {
+            window(from) + edge
+        };
+        let end = if r + 1 == ranges.len() {
+            onset.len() as f64
+        } else {
+            window(to) - edge
+        };
         if end - start >= edge {
-            fit_pulses(&onset, start as usize, (end as usize).min(onset.len()), bpm, rate, &mut fits);
+            fit_pulses(
+                &onset,
+                start as usize,
+                (end as usize).min(onset.len()),
+                bpm,
+                rate,
+                &mut fits,
+            );
         }
     }
     let Some(&first) = fits.first() else {
@@ -588,12 +675,22 @@ fn track_grid(frames: &[FrameSummary], buffer: &AudioBuffer, analysis: &TrackAna
         .map(|f| {
             // A split inside a steady range is only known to the block.
             let block = (JUMP_BLOCK_BARS * SLOTS_PER_BAR) as f64 * f[0].half_beat;
-            let reach = if f[0].to == f[1].from { block } else { 2.0 * edge };
+            let reach = if f[0].to == f[1].from {
+                block
+            } else {
+                2.0 * edge
+            };
             change_point(&onset, &f[0], &f[1], reach as usize) as f64
         })
         .collect();
     let pattern = |fit: &PulseFit, line: f64| {
-        rhythm_pattern(&onset, line, fit.half_beat * SLOTS_PER_BAR as f64, fit.from, fit.to)
+        rhythm_pattern(
+            &onset,
+            line,
+            fit.half_beat * SLOTS_PER_BAR as f64,
+            fit.from,
+            fit.to,
+        )
     };
     let nearest_pulse = |fit: &PulseFit, hop: f64, lead: f64| {
         let pulse = fit.pulse + lead;
@@ -622,7 +719,10 @@ fn track_grid(frames: &[FrameSummary], buffer: &AudioBuffer, analysis: &TrackAna
             )
         };
         let (mut line, phase_confidence) = if r == 0 {
-            (first_line, probabilities(first_line, &[0.0; SLOTS_PER_BAR])[0])
+            (
+                first_line,
+                probabilities(first_line, &[0.0; SLOTS_PER_BAR])[0],
+            )
         } else {
             let same_tempo = (fit.bpm - first.bpm).abs() < SAME_TEMPO_BPM;
             let lead = if same_tempo { first_lead } else { lead };
@@ -630,7 +730,10 @@ fn track_grid(frames: &[FrameSummary], buffer: &AudioBuffer, analysis: &TrackAna
             let agreement = pattern_agreement(&first_pattern, &pattern(fit, line));
             let (slot, clear) = clear_best(&agreement);
             if same_tempo && clear >= PATTERN_MIN_LEAD {
-                (line + slot as f64 * fit.half_beat, (clear / PATTERN_CLEAR_LEAD).min(1.0))
+                (
+                    line + slot as f64 * fit.half_beat,
+                    (clear / PATTERN_CLEAR_LEAD).min(1.0),
+                )
             } else {
                 let p = probabilities(line, &agreement);
                 let (slot, _) = clear_best(&p);
@@ -652,7 +755,11 @@ fn track_grid(frames: &[FrameSummary], buffer: &AudioBuffer, analysis: &TrackAna
                     let usual = (bar + fits[r - 1].half_beat * SLOTS_PER_BAR as f64) / 2.0;
                     let count = (gap / usual).round().max(1.0) as u64;
                     let at = |k: u64| old + (start - old) * k / count;
-                    bars.extend((0..count).map(|k| StructureBar { start: at(k), end: at(k + 1), region: None }));
+                    bars.extend((0..count).map(|k| StructureBar {
+                        start: at(k),
+                        end: at(k + 1),
+                        region: None,
+                    }));
                 }
             }
         }
@@ -673,7 +780,10 @@ fn track_grid(frames: &[FrameSummary], buffer: &AudioBuffer, analysis: &TrackAna
             });
             k += 1;
         }
-        regions.push(TempoRegion { bpm: fit.bpm, phase_confidence });
+        regions.push(TempoRegion {
+            bpm: fit.bpm,
+            phase_confidence,
+        });
     }
     if bars.is_empty() {
         return Err(Error::Analysis("structure: no bars".into()));
@@ -682,7 +792,10 @@ fn track_grid(frames: &[FrameSummary], buffer: &AudioBuffer, analysis: &TrackAna
 }
 
 fn level_and_pitch(f: &BarFeatures) -> Vec<Vec<f64>> {
-    vec![f.band_energy_db.to_vec(), f.chroma.iter().map(|c| c.sqrt()).collect()]
+    vec![
+        f.band_energy_db.to_vec(),
+        f.chroma.iter().map(|c| c.sqrt()).collect(),
+    ]
 }
 
 /// Bars as rows of standardized features: band levels, pitch classes, rhythm
@@ -693,7 +806,13 @@ fn standardized_rows(feats: &[BarFeatures]) -> Vec<Vec<f64>> {
             .iter()
             .map(|f| {
                 let mut groups = level_and_pitch(f);
-                groups.push(f.rhythm_low.iter().chain(&f.rhythm_high).map(|r| r.sqrt()).collect());
+                groups.push(
+                    f.rhythm_low
+                        .iter()
+                        .chain(&f.rhythm_high)
+                        .map(|r| r.sqrt())
+                        .collect(),
+                );
                 groups
             })
             .collect(),
@@ -703,14 +822,17 @@ fn standardized_rows(feats: &[BarFeatures]) -> Vec<Vec<f64>> {
 /// Raw features differ in scale by orders of magnitude, so distances are
 /// only meaningful after scaling each dimension over the track.
 fn standardize(rows: Vec<Vec<Vec<f64>>>) -> Vec<Vec<f64>> {
-    let widths: Vec<usize> = rows.first().map_or(Vec::new(), |r| r.iter().map(Vec::len).collect());
+    let widths: Vec<usize> = rows
+        .first()
+        .map_or(Vec::new(), |r| r.iter().map(Vec::len).collect());
     let mut flat: Vec<Vec<f64>> = rows.into_iter().map(|r| r.concat()).collect();
     let mut dim = 0;
     for width in widths {
         for _ in 0..width {
             let (mean, sd) = mean_sd(flat.iter().map(|r| r[dim]));
             for row in &mut flat {
-                row[dim] = ((row[dim] - mean) / (sd + 1e-3)).clamp(-3.0, 3.0) / (width as f64).sqrt();
+                row[dim] =
+                    ((row[dim] - mean) / (sd + 1e-3)).clamp(-3.0, 3.0) / (width as f64).sqrt();
             }
             dim += 1;
         }
@@ -748,7 +870,10 @@ fn change_at(rows: &[Vec<f64>], window: usize) -> Vec<f64> {
 fn relative_change(rows: &[Vec<f64>], windows: &[usize]) -> Vec<f64> {
     let mut change = vec![0.0; rows.len()];
     for &window in windows {
-        change.iter_mut().zip(change_at(rows, window)).for_each(|(c, v)| *c += v);
+        change
+            .iter_mut()
+            .zip(change_at(rows, window))
+            .for_each(|(c, v)| *c += v);
     }
     let mut sorted = change.clone();
     sorted.sort_by(f64::total_cmp);
@@ -789,7 +914,11 @@ fn segment(change: &[f64], uncounted: &[bool]) -> (f64, Vec<usize>) {
         for (u, b) in best.iter().enumerate().take(t) {
             let capped = t - u > 8 && last_uncounted.is_some_and(|l| l >= u);
             let most = if capped { UNCOUNTED_COST } else { f64::MAX };
-            let score = b - if t < n { length_cost(t - u).min(most) } else { 0.0 };
+            let score = b - if t < n {
+                length_cost(t - u).min(most)
+            } else {
+                0.0
+            };
             if score > top.0 {
                 top = (score, u);
             }
@@ -813,12 +942,20 @@ fn phrases(rows: &[Vec<f64>], cuts: &[usize]) -> Vec<Phrase> {
     edges.push(rows.len());
     let similarity = |a: usize, b: usize, bars: usize| {
         let (mut ab, mut aa, mut bb) = (0.0, 0.0, 0.0);
-        for (x, y) in rows[a..a + bars].iter().flatten().zip(rows[b..b + bars].iter().flatten()) {
+        for (x, y) in rows[a..a + bars]
+            .iter()
+            .flatten()
+            .zip(rows[b..b + bars].iter().flatten())
+        {
             ab += x * y;
             aa += x * x;
             bb += y * y;
         }
-        if aa > 0.0 && bb > 0.0 { ab / (aa * bb).sqrt() } else { 0.0 }
+        if aa > 0.0 && bb > 0.0 {
+            ab / (aa * bb).sqrt()
+        } else {
+            0.0
+        }
     };
     edges
         .windows(2)
@@ -854,7 +991,12 @@ mod tests {
     }
 
     fn part(bpm: f64, bars: usize, chord: usize) -> Part {
-        Part { bpm: (bpm, bpm), bars, chord, slow_drums: bpm < 170.0 }
+        Part {
+            bpm: (bpm, bpm),
+            bars,
+            chord,
+            slow_drums: bpm < 170.0,
+        }
     }
 
     struct Track {
@@ -918,7 +1060,11 @@ mod tests {
         }
         let samples: Vec<f32> = mono.iter().flat_map(|&s| [s, s]).collect();
         Track {
-            buffer: AudioBuffer { sample_rate: SR, frames: mono.len() as u64, samples },
+            buffer: AudioBuffer {
+                sample_rate: SR,
+                frames: mono.len() as u64,
+                samples,
+            },
             lines: lines.iter().map(|&l| l as u64).collect(),
             phrase_bars,
         }
@@ -938,36 +1084,64 @@ mod tests {
             assert_eq!(pair[0].end, pair[1].start);
         }
         for bar in found.bars.iter().filter(|b| b.region.is_some()) {
-            let off = track.lines.iter().map(|l| l.abs_diff(bar.start)).min().unwrap();
-            assert!(off <= tolerance, "bar at {:.2}s is {off} frames off", bar.start as f64 / f64::from(SR));
+            let off = track
+                .lines
+                .iter()
+                .map(|l| l.abs_diff(bar.start))
+                .min()
+                .unwrap();
+            assert!(
+                off <= tolerance,
+                "bar at {:.2}s is {off} frames off",
+                bar.start as f64 / f64::from(SR)
+            );
         }
         let unsteady = found.bars.iter().filter(|b| b.region.is_none()).count();
-        assert!(unsteady * 10 < found.bars.len(), "{unsteady} bars without a tempo");
+        assert!(
+            unsteady * 10 < found.bars.len(),
+            "{unsteady} bars without a tempo"
+        );
     }
 
     fn assert_boundary_near(track: &Track, found: &TrackStructure, phrase: usize) {
         let line = track.lines[track.phrase_bars[phrase]];
         let half_bar = u64::from(SR) * 2 / 3;
         assert!(
-            found.boundaries.iter().any(|b| b.frame.abs_diff(line) < half_bar),
+            found
+                .boundaries
+                .iter()
+                .any(|b| b.frame.abs_diff(line) < half_bar),
             "no boundary at phrase {phrase}, {:.1}s: {:?}",
             line as f64 / f64::from(SR),
-            found.boundaries.iter().map(|b| b.frame as f64 / f64::from(SR)).collect::<Vec<_>>(),
+            found
+                .boundaries
+                .iter()
+                .map(|b| b.frame as f64 / f64::from(SR))
+                .collect::<Vec<_>>(),
         );
     }
 
     #[test]
     fn finds_phrases_of_uneven_length() {
         let track = synth(&[
-            part(180.0, 16, 0), part(180.0, 16, 1), part(180.0, 4, 2), part(180.0, 16, 3),
-            part(180.0, 8, 4), part(180.0, 16, 1), part(180.0, 16, 0),
+            part(180.0, 16, 0),
+            part(180.0, 16, 1),
+            part(180.0, 4, 2),
+            part(180.0, 16, 3),
+            part(180.0, 8, 4),
+            part(180.0, 16, 1),
+            part(180.0, 16, 0),
         ]);
         let found = structure(&track);
         assert_eq!(found.tempo_regions.len(), 1);
         assert_on_true_lines(&track, &found);
         let bars: Vec<usize> = found.boundaries.iter().map(|b| b.bar).collect();
         assert_eq!(bars, [16, 32, 36, 52, 60, 76]);
-        assert!(found.boundaries.iter().all(|b| b.confidence > 0.3), "{:?}", found.boundaries);
+        assert!(
+            found.boundaries.iter().all(|b| b.confidence > 0.3),
+            "{:?}",
+            found.boundaries
+        );
         assert_eq!(found.phrases[5].most_similar_earlier.map(|m| m.0), Some(1));
         assert_eq!(found.phrases[6].most_similar_earlier.map(|m| m.0), Some(0));
     }
@@ -992,11 +1166,21 @@ mod tests {
             // 177 is close enough to 180 to look like one tempo at first.
             for slow in [110.0, 130.0, 135.0, 150.0, 170.0, 177.0, 200.0] {
                 s.spawn(move || {
-                    let slowed = |bars, chord| Part { slow_drums: true, ..part(slow, bars, chord) };
+                    let slowed = |bars, chord| Part {
+                        slow_drums: true,
+                        ..part(slow, bars, chord)
+                    };
                     let parts = [
-                        part(180.0, 16, 0), part(180.0, 16, 1), part(180.0, 16, 2),
-                        slowed(16, 3), slowed(16, 4), slowed(16, 5), slowed(8, 6),
-                        part(180.0, 16, 2), part(180.0, 16, 1), part(180.0, 16, 0),
+                        part(180.0, 16, 0),
+                        part(180.0, 16, 1),
+                        part(180.0, 16, 2),
+                        slowed(16, 3),
+                        slowed(16, 4),
+                        slowed(16, 5),
+                        slowed(8, 6),
+                        part(180.0, 16, 2),
+                        part(180.0, 16, 1),
+                        part(180.0, 16, 0),
                     ];
                     assert_follows(&parts, &[180.0, slow, 180.0]);
                 });
@@ -1011,7 +1195,10 @@ mod tests {
         let tail = [part(180.0, 16, 2), part(180.0, 16, 0)];
         assert_follows(&[head, slow].concat(), &[180.0, 130.0]);
         assert_follows(&[slow, head, tail].concat(), &[130.0, 180.0]);
-        assert_follows(&[head, slow, head, slow, tail].concat(), &[180.0, 130.0, 180.0, 130.0, 180.0]);
+        assert_follows(
+            &[head, slow, head, slow, tail].concat(),
+            &[180.0, 130.0, 180.0, 130.0, 180.0],
+        );
     }
 
     /// A slowdown of a few bars is too short to measure, but the bars after it
@@ -1020,26 +1207,50 @@ mod tests {
     fn finds_the_bars_again_after_a_short_slowdown() {
         for bars in [1, 2, 4] {
             let track = synth(&[
-                part(180.0, 16, 0), part(180.0, 16, 1), part(180.0, 16, 2), part(130.0, bars, 3),
-                part(180.0, 16, 2), part(180.0, 16, 1), part(180.0, 16, 0),
+                part(180.0, 16, 0),
+                part(180.0, 16, 1),
+                part(180.0, 16, 2),
+                part(130.0, bars, 3),
+                part(180.0, 16, 2),
+                part(180.0, 16, 1),
+                part(180.0, 16, 0),
             ]);
             let found = structure(&track);
             assert_eq!(found.tempo_regions.len(), 2, "{bars} bars");
             for bar in (0..46).chain(51 + bars..96 + bars) {
                 let line = track.lines[bar];
-                let off = found.bars.iter().map(|b| b.start.abs_diff(line)).min().unwrap();
-                assert!(off < u64::from(SR) * 30 / 1000, "{bars} bars, bar {bar}: {off} frames off");
+                let off = found
+                    .bars
+                    .iter()
+                    .map(|b| b.start.abs_diff(line))
+                    .min()
+                    .unwrap();
+                assert!(
+                    off < u64::from(SR) * 30 / 1000,
+                    "{bars} bars, bar {bar}: {off} frames off"
+                );
             }
         }
     }
 
     #[test]
     fn follows_a_gradual_tempo_change() {
-        let ramp = |from, to| Part { bpm: (from, to), bars: 8, chord: 6, slow_drums: true };
+        let ramp = |from, to| Part {
+            bpm: (from, to),
+            bars: 8,
+            chord: 6,
+            slow_drums: true,
+        };
         let track = synth(&[
-            part(180.0, 16, 0), part(180.0, 16, 1), ramp(180.0, 130.0),
-            part(130.0, 16, 3), part(130.0, 16, 4), part(130.0, 16, 5), ramp(130.0, 180.0),
-            part(180.0, 16, 1), part(180.0, 16, 0),
+            part(180.0, 16, 0),
+            part(180.0, 16, 1),
+            ramp(180.0, 130.0),
+            part(130.0, 16, 3),
+            part(130.0, 16, 4),
+            part(130.0, 16, 5),
+            ramp(130.0, 180.0),
+            part(180.0, 16, 1),
+            part(180.0, 16, 0),
         ]);
         let found = structure(&track);
         let long: Vec<f64> = (0..found.tempo_regions.len())
@@ -1050,8 +1261,16 @@ mod tests {
         // Lines are only claimed where the tempo holds.
         for p in [0, 1, 3, 4, 5, 7, 8] {
             for &line in &track.lines[track.phrase_bars[p] + 2..track.phrase_bars[p + 1] - 2] {
-                let off = found.bars.iter().map(|b| b.start.abs_diff(line)).min().unwrap();
-                assert!(off < u64::from(SR) * 30 / 1000, "phrase {p}: {off} frames off");
+                let off = found
+                    .bars
+                    .iter()
+                    .map(|b| b.start.abs_diff(line))
+                    .min()
+                    .unwrap();
+                assert!(
+                    off < u64::from(SR) * 30 / 1000,
+                    "phrase {p}: {off} frames off"
+                );
             }
         }
     }
@@ -1067,8 +1286,17 @@ mod tests {
         samples.extend(&tail.buffer.samples);
         let shift = head.buffer.frames + gap;
         let track = Track {
-            buffer: AudioBuffer { sample_rate: SR, frames: samples.len() as u64 / 2, samples },
-            lines: head.lines.iter().copied().chain(tail.lines.iter().map(|l| l + shift)).collect(),
+            buffer: AudioBuffer {
+                sample_rate: SR,
+                frames: samples.len() as u64 / 2,
+                samples,
+            },
+            lines: head
+                .lines
+                .iter()
+                .copied()
+                .chain(tail.lines.iter().map(|l| l + shift))
+                .collect(),
             phrase_bars: head.phrase_bars,
         };
         let found = structure(&track);
@@ -1080,8 +1308,15 @@ mod tests {
     fn claims_no_boundary_where_nothing_changes() {
         let track = synth(&[part(180.0, 64, 0)]);
         let found = structure(&track);
-        assert!(found.boundaries.iter().all(|b| b.confidence < 0.3), "{:?}", found.boundaries);
-        assert_eq!(found.phrases.iter().map(|p| p.bars).sum::<usize>(), found.bars.len());
+        assert!(
+            found.boundaries.iter().all(|b| b.confidence < 0.3),
+            "{:?}",
+            found.boundaries
+        );
+        assert_eq!(
+            found.phrases.iter().map(|p| p.bars).sum::<usize>(),
+            found.bars.len()
+        );
     }
 
     #[test]

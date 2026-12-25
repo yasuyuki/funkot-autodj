@@ -45,7 +45,9 @@ fn report(path: &Path, cache_dir: &Path) -> Result<(), Box<dyn std::error::Error
 
     let mono: Vec<f32> = buf
         .samples
-        .as_chunks::<2>().0.iter()
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|f| (f[0] + f[1]) * 0.5)
         .collect();
     let block: i64 = std::env::var("BLOCK")
@@ -67,8 +69,12 @@ fn report(path: &Path, cache_dir: &Path) -> Result<(), Box<dyn std::error::Error
             }
         }
         let db: Vec<f64> = rms.iter().map(|v| 10.0 * v.max(1e-12).log10()).collect();
-        let quiet = (0..4).min_by(|&x, &y| db[x].partial_cmp(&db[y]).unwrap()).unwrap();
-        let loud = (0..4).max_by(|&x, &y| db[x].partial_cmp(&db[y]).unwrap()).unwrap();
+        let quiet = (0..4)
+            .min_by(|&x, &y| db[x].partial_cmp(&db[y]).unwrap())
+            .unwrap();
+        let loud = (0..4)
+            .max_by(|&x, &y| db[x].partial_cmp(&db[y]).unwrap())
+            .unwrap();
         let clear = db[loud] - db[quiet] >= CLEAR_DB;
         line.push(if clear {
             char::from(b'0' + quiet as u8)
@@ -129,7 +135,9 @@ fn phase_of(mono: &[f32], fd: f64, bar_frames: f64, lo: i64, hi: i64) -> Option<
         }
     }
     let db: Vec<f64> = rms.iter().map(|v| 10.0 * v.max(1e-12).log10()).collect();
-    let quiet = (0..4).min_by(|&x, &y| db[x].partial_cmp(&db[y]).unwrap()).unwrap();
+    let quiet = (0..4)
+        .min_by(|&x, &y| db[x].partial_cmp(&db[y]).unwrap())
+        .unwrap();
     let next = (0..4)
         .filter(|&i| i != quiet)
         .min_by(|&x, &y| db[x].partial_cmp(&db[y]).unwrap())
@@ -151,6 +159,9 @@ fn mean_square(mono: &[f32], from: f64, to: f64) -> f64 {
     if i1 <= i0 {
         return 0.0;
     }
-    let sum: f64 = mono[i0..i1].iter().map(|&s| f64::from(s) * f64::from(s)).sum();
+    let sum: f64 = mono[i0..i1]
+        .iter()
+        .map(|&s| f64::from(s) * f64::from(s))
+        .sum();
     sum / (i1 - i0) as f64
 }

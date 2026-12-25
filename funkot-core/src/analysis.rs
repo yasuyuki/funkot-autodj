@@ -35,8 +35,8 @@ use rustfft::num_complex::Complex32;
 use rustfft::FftPlanner;
 
 use crate::cache::CACHE_VERSION;
-use crate::pcm::Interleaved;
 use crate::decode::AudioBuffer;
+use crate::pcm::Interleaved;
 use crate::{
     ClassifyScores, Error, Result, TrackAnalysis, BEATS_PER_BAR, FALLBACK_BARS, NOMINAL_BPM,
     TARGET_RMS_DBFS,
@@ -155,11 +155,20 @@ pub fn analyze_local_tempo(
     sample_rate: u32,
     target_bpm: f64,
 ) -> Option<LocalTempo> {
-    analyze_local_tempo_inner(interleaved, playhead, sample_rate, target_bpm, PeriodContext::Unanchored)
+    analyze_local_tempo_inner(
+        interleaved,
+        playhead,
+        sample_rate,
+        target_bpm,
+        PeriodContext::Unanchored,
+    )
 }
 
 fn analyze_local_tempo_inner(
-    interleaved: &[f32], playhead: u64, sample_rate: u32, target_bpm: f64,
+    interleaved: &[f32],
+    playhead: u64,
+    sample_rate: u32,
+    target_bpm: f64,
     context: PeriodContext,
 ) -> Option<LocalTempo> {
     analyze_local_tempo_with_support(interleaved, playhead, sample_rate, target_bpm, context)
@@ -167,7 +176,10 @@ fn analyze_local_tempo_inner(
 }
 
 fn analyze_local_tempo_with_support(
-    interleaved: &[f32], playhead: u64, sample_rate: u32, target_bpm: f64,
+    interleaved: &[f32],
+    playhead: u64,
+    sample_rate: u32,
+    target_bpm: f64,
     context: PeriodContext,
 ) -> Option<(LocalTempo, PeriodSupport)> {
     if sample_rate == 0 || !target_bpm.is_finite() || target_bpm <= 0.0 {
@@ -225,54 +237,93 @@ fn analyze_local_tempo_with_support(
     let support = local_period_support(&onset.novelty, bpm, sample_rate, target_bpm, context);
     let in_transition_range = (bpm_lo..=bpm_hi).contains(&bpm)
         && support == PeriodSupport::Strong
-        && (context == PeriodContext::Overlap || local_grid_continuous(&interleaved[start as usize * 2..end as usize * 2],
-            0, end - start, sample_rate, bpm));
-    Some((LocalTempo {
-        bpm,
-        next_bar_frame,
-        in_transition_range,
-    }, support))
+        && (context == PeriodContext::Overlap
+            || local_grid_continuous(
+                &interleaved[start as usize * 2..end as usize * 2],
+                0,
+                end - start,
+                sample_rate,
+                bpm,
+            ));
+    Some((
+        LocalTempo {
+            bpm,
+            next_bar_frame,
+            in_transition_range,
+        },
+        support,
+    ))
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum PeriodContext { Unanchored, Overlap }
+enum PeriodContext {
+    Unanchored,
+    Overlap,
+}
 
 #[derive(Clone, Copy, PartialEq)]
-enum PeriodSupport { Strong, HalfTie, Reject }
+enum PeriodSupport {
+    Strong,
+    HalfTie,
+    Reject,
+}
 
 fn local_period_support(
-    novelty: &[f64], bpm: f64, sr: u32, target: f64, context: PeriodContext,
+    novelty: &[f64],
+    bpm: f64,
+    sr: u32,
+    target: f64,
+    context: PeriodContext,
 ) -> PeriodSupport {
-    let integrated: Vec<f64> = (0..novelty.len()).map(|i| {
-        let a = i.saturating_sub(1);
-        let b = (i + 2).min(novelty.len());
-        novelty[a..b].iter().sum::<f64>() / (b - a) as f64
-    }).collect();
+    let integrated: Vec<f64> = (0..novelty.len())
+        .map(|i| {
+            let a = i.saturating_sub(1);
+            let b = (i + 2).min(novelty.len());
+            novelty[a..b].iter().sum::<f64>() / (b - a) as f64
+        })
+        .collect();
     let novelty = integrated.as_slice();
-    let Some((mean, sd)) = novelty_stats(novelty) else { return PeriodSupport::Reject };
+    let Some((mean, sd)) = novelty_stats(novelty) else {
+        return PeriodSupport::Reject;
+    };
     let period = bpm_to_period_hops(bpm, HOP as f64, sr as f64);
     let z = comb_z(novelty, period, mean, sd);
-    if novelty.len() as f64 / period < 8.0 || z < 3.0 { return PeriodSupport::Reject; }
+    if novelty.len() as f64 / period < 8.0 || z < 3.0 {
+        return PeriodSupport::Reject;
+    }
     let mut best = z;
     let mut best_period = period;
     let mut candidate = target / 3.0;
     while candidate <= target * 2.0 {
         let candidate_period = bpm_to_period_hops(candidate, HOP as f64, sr as f64);
         let candidate_z = comb_z(novelty, candidate_period, mean, sd);
-        if candidate_z > best { best = candidate_z; best_period = candidate_period; }
+        if candidate_z > best {
+            best = candidate_z;
+            best_period = candidate_period;
+        }
         candidate += BPM_SEARCH_STEP;
     }
     let half = comb_z(novelty, period * 2.0, mean, sd);
-    if z >= best * 0.95 && half < z * 0.9 { return PeriodSupport::Strong; }
+    if z >= best * 0.95 && half < z * 0.9 {
+        return PeriodSupport::Strong;
+    }
     if context == PeriodContext::Overlap && z >= best * 0.80 && half < z * 0.9 {
         return PeriodSupport::Strong;
     }
-    if context == PeriodContext::Unanchored { return PeriodSupport::Reject; }
+    if context == PeriodContext::Unanchored {
+        return PeriodSupport::Reject;
+    }
     let tie = z >= best * 0.65 && half <= z * 0.97;
     if (1.0 / period - 1.0 / best_period).abs() * novelty.len() as f64 <= 0.125 {
-        return if tie { PeriodSupport::HalfTie } else { PeriodSupport::Reject };
+        return if tie {
+            PeriodSupport::HalfTie
+        } else {
+            PeriodSupport::Reject
+        };
     }
-    let overlap = novelty.len().saturating_sub((period * 2.0).max(best_period).ceil() as usize + 1);
+    let overlap = novelty
+        .len()
+        .saturating_sub((period * 2.0).max(best_period).ceil() as usize + 1);
     let proposed = period_correlation(novelty, period, overlap);
     if proposed > period_correlation(novelty, best_period, overlap)
         && proposed > period_correlation(novelty, period * 2.0, overlap)
@@ -286,7 +337,9 @@ fn local_period_support(
 }
 
 fn period_correlation(values: &[f64], lag: f64, overlap: usize) -> f64 {
-    if overlap == 0 { return 0.0; }
+    if overlap == 0 {
+        return 0.0;
+    }
     let mut dot = 0.0;
     let mut left = 0.0;
     let mut right = 0.0;
@@ -301,14 +354,28 @@ fn period_correlation(values: &[f64], lag: f64, overlap: usize) -> f64 {
         right += y * y;
     }
     let norm = (left * right).sqrt();
-    if norm > SILENCE_EPS { dot / norm } else { 0.0 }
+    if norm > SILENCE_EPS {
+        dot / norm
+    } else {
+        0.0
+    }
 }
 
 pub(crate) fn local_sync_span(
-    samples: &(impl Interleaved + ?Sized), start: u64, end: u64, sr: u32, target: f64,
+    samples: &(impl Interleaved + ?Sized),
+    start: u64,
+    end: u64,
+    sr: u32,
+    target: f64,
 ) -> Option<(f64, f64)> {
-    if sr == 0 || start >= end || end > (samples.sample_count() / 2) as u64
-        || !target.is_finite() || target <= 0.0 { return None; }
+    if sr == 0
+        || start >= end
+        || end > (samples.sample_count() / 2) as u64
+        || !target.is_finite()
+        || target <= 0.0
+    {
+        return None;
+    }
     let window = (8.0 * sr as f64) as u64;
     let span = end - start;
     let mut offset = 0;
@@ -320,8 +387,13 @@ pub(crate) fn local_sync_span(
         let b = (a + window).min(end);
         let segment = samples.window(a as usize * 2..b as usize * 2);
         let segment = &*segment;
-        let (tempo, support) =
-            analyze_local_tempo_with_support(segment, (b - a) / 2, sr, target, PeriodContext::Overlap)?;
+        let (tempo, support) = analyze_local_tempo_with_support(
+            segment,
+            (b - a) / 2,
+            sr,
+            target,
+            PeriodContext::Overlap,
+        )?;
         if !(target * (BPM_MIN / NOMINAL_BPM)..=target * (BPM_MAX / NOMINAL_BPM))
             .contains(&tempo.bpm)
         {
@@ -334,7 +406,9 @@ pub(crate) fn local_sync_span(
         }
         lo = lo.min(tempo.bpm);
         hi = hi.max(tempo.bpm);
-        if b == end { break; }
+        if b == end {
+            break;
+        }
         offset = (offset + window / 2).min(span.saturating_sub(window));
     }
     let grid_bpm = (lo + hi) / 2.0;
@@ -349,31 +423,67 @@ pub(crate) fn local_sync_span(
 
 #[cfg(test)]
 pub(crate) fn first_overlap_tile_is_half_tie_for_test(
-    samples: &[f32], end: u64, sr: u32, target: f64,
+    samples: &[f32],
+    end: u64,
+    sr: u32,
+    target: f64,
 ) -> bool {
     let window = (8.0 * sr as f64) as u64;
     let end = end.min((samples.len() / 2) as u64).min(window);
-    if end == 0 { return false; }
+    if end == 0 {
+        return false;
+    }
     let segment = &samples[..end as usize * 2];
-    let Some(tempo) = analyze_local_tempo_inner(
-        segment, end / 2, sr, target, PeriodContext::Overlap,
-    ) else { return false; };
-    let mono: Vec<f32> = segment.as_chunks::<2>().0.iter().map(|s| (s[0] + s[1]) * 0.5).collect();
-    let Ok(onset) = onset_envelope(&mono, sr, HOP) else { return false; };
-    local_period_support(&onset.novelty, tempo.bpm, sr, target, PeriodContext::Overlap)
-        == PeriodSupport::HalfTie
+    let Some(tempo) =
+        analyze_local_tempo_inner(segment, end / 2, sr, target, PeriodContext::Overlap)
+    else {
+        return false;
+    };
+    let mono: Vec<f32> = segment
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|s| (s[0] + s[1]) * 0.5)
+        .collect();
+    let Ok(onset) = onset_envelope(&mono, sr, HOP) else {
+        return false;
+    };
+    local_period_support(
+        &onset.novelty,
+        tempo.bpm,
+        sr,
+        target,
+        PeriodContext::Overlap,
+    ) == PeriodSupport::HalfTie
 }
 
-fn overlap_onset_witness(samples: &(impl Interleaved + ?Sized), start: u64, end: u64, sr: u32, bpm: f64) -> bool {
+fn overlap_onset_witness(
+    samples: &(impl Interleaved + ?Sized),
+    start: u64,
+    end: u64,
+    sr: u32,
+    bpm: f64,
+) -> bool {
     let beat = 60.0 * sr as f64 / bpm;
     let beat_hops = beat / HOP as f64;
     let bar_hops = beat_hops * f64::from(BEATS_PER_BAR);
-    if !beat_hops.is_finite() || beat_hops < 8.0 { return false; }
-    let mono: Vec<f32> = samples.window(start as usize * 2..end as usize * 2)
-        .as_chunks::<2>().0.iter().map(|s| (s[0] + s[1]) * 0.5).collect();
-    let Ok(onset) = onset_envelope(&mono, sr, HOP) else { return false; };
+    if !beat_hops.is_finite() || beat_hops < 8.0 {
+        return false;
+    }
+    let mono: Vec<f32> = samples
+        .window(start as usize * 2..end as usize * 2)
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|s| (s[0] + s[1]) * 0.5)
+        .collect();
+    let Ok(onset) = onset_envelope(&mono, sr, HOP) else {
+        return false;
+    };
     let full_bars = (onset.novelty.len() as f64 / bar_hops).floor() as usize;
-    if full_bars < 3 { return false; }
+    if full_bars < 3 {
+        return false;
+    }
     let bars = (onset.novelty.len() as f64 / bar_hops).ceil() as usize;
 
     let half_time = beat_hops * 2.0;
@@ -381,12 +491,15 @@ fn overlap_onset_witness(samples: &(impl Interleaved + ?Sized), start: u64, end:
     let mut observed = 0usize;
     for bar in 0..bars {
         let a = (bar as f64 * bar_hops).round() as usize;
-        let b = (((bar as f64 + 1.0) * bar_hops).round() as usize)
-            .min(onset.novelty.len());
-        if b <= a { break; }
+        let b = (((bar as f64 + 1.0) * bar_hops).round() as usize).min(onset.novelty.len());
+        if b <= a {
+            break;
+        }
         let scale = onset.novelty[a..b].iter().copied().fold(0.0, f64::max);
         if scale <= SILENCE_EPS {
-            if bar == full_bars { break; }
+            if bar == full_bars {
+                break;
+            }
             return false;
         }
         let mut order: Vec<usize> = (a..b).collect();
@@ -395,13 +508,20 @@ fn overlap_onset_witness(samples: &(impl Interleaved + ?Sized), start: u64, end:
         let suppression = beat_hops * 0.125;
         for i in order {
             let weight = (onset.novelty[i] / scale).min(1.0);
-            if weight < 0.15 { break; }
-            if peaks.iter().all(|&p: &usize| (p as f64 - i as f64).abs() > suppression) {
+            if weight < 0.15 {
+                break;
+            }
+            if peaks
+                .iter()
+                .all(|&p: &usize| (p as f64 - i as f64).abs() > suppression)
+            {
                 peaks.push(i);
             }
         }
         if peaks.is_empty() {
-            if bar == full_bars { break; }
+            if bar == full_bars {
+                break;
+            }
             return false;
         }
         peaks.sort_unstable();
@@ -416,25 +536,47 @@ fn overlap_onset_witness(samples: &(impl Interleaved + ?Sized), start: u64, end:
             observed += 1;
         }
     }
-    let Some(last) = last else { return false; };
+    let Some(last) = last else {
+        return false;
+    };
     let end_gap = onset.novelty.len() as f64 - last + 2.0;
     observed >= full_bars * BEATS_PER_BAR as usize && end_gap < half_time
 }
 
 pub(crate) fn local_grid_continuous(
-    samples: &(impl Interleaved + ?Sized), anchor: u64, end: u64, sr: u32, target: f64,
+    samples: &(impl Interleaved + ?Sized),
+    anchor: u64,
+    end: u64,
+    sr: u32,
+    target: f64,
 ) -> bool {
-    if sr == 0 || !target.is_finite() || target <= 0.0 || anchor >= end
-        || end > (samples.sample_count() / 2) as u64 { return false; }
+    if sr == 0
+        || !target.is_finite()
+        || target <= 0.0
+        || anchor >= end
+        || end > (samples.sample_count() / 2) as u64
+    {
+        return false;
+    }
     let beat = 60.0 * sr as f64 / target;
-    if beat < (HOP * 8) as f64 || beat * 8.0 > (end - anchor) as f64 { return false; }
+    if beat < (HOP * 8) as f64 || beat * 8.0 > (end - anchor) as f64 {
+        return false;
+    }
     let padding_hops = (beat / HOP as f64).ceil() as usize;
     let padding = padding_hops * HOP;
     let from = anchor.saturating_sub(padding as u64);
     let mut mono = vec![0.0; padding - (anchor - from) as usize];
-    mono.extend(samples.window(from as usize * 2..end as usize * 2)
-        .as_chunks::<2>().0.iter().map(|s| (s[0] + s[1]) * 0.5));
-    let Ok(mut onset) = onset_envelope(&mono, sr, HOP) else { return false; };
+    mono.extend(
+        samples
+            .window(from as usize * 2..end as usize * 2)
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|s| (s[0] + s[1]) * 0.5),
+    );
+    let Ok(mut onset) = onset_envelope(&mono, sr, HOP) else {
+        return false;
+    };
     onset.novelty.drain(..padding_hops);
 
     let bar_hops = beat * 4.0 / HOP as f64;
@@ -447,61 +589,85 @@ pub(crate) fn local_grid_continuous(
     for bar_index in 0..bars {
         let a = (bar_index as f64 * bar_hops).round() as usize;
         let b = (((bar_index + 1) as f64 * bar_hops).round() as usize).min(onset.novelty.len());
-        if b <= a { break; }
+        if b <= a {
+            break;
+        }
         let mean = onset.novelty[a..b].iter().sum::<f64>() / (b - a) as f64;
-        let mut candidates: Vec<usize> = (a..b).filter(|&i| onset.novelty[i] > SILENCE_EPS
-            && onset.novelty[i] >= mean * 2.0).collect();
+        let mut candidates: Vec<usize> = (a..b)
+            .filter(|&i| onset.novelty[i] > SILENCE_EPS && onset.novelty[i] >= mean * 2.0)
+            .collect();
         candidates.sort_by(|&a, &b| onset.novelty[b].total_cmp(&onset.novelty[a]));
         let resolution = 2.0 * beat * 0.125 / HOP as f64;
         let mut peaks = Vec::<f64>::new();
         for i in candidates {
-            if peaks.iter().all(|p| (*p - i as f64).abs() > resolution) { peaks.push(i as f64); }
+            if peaks.iter().all(|p| (*p - i as f64).abs() > resolution) {
+                peaks.push(i as f64);
+            }
         }
         peaks.sort_by(f64::total_cmp);
         let offset = bar_index as f64 * bar_hops;
         let partial = extent - offset < bar_hops - 1.0;
         if partial && extent - offset < 2.0 * beat / HOP as f64 {
             let tolerance = beat * 0.125 / HOP as f64 + 1.0;
-            if peaks.iter().any(|p| !reference_peaks.iter().any(|r: &f64|
-                (p - offset - r).abs() <= tolerance)) {
+            if peaks.iter().any(|p| {
+                !reference_peaks
+                    .iter()
+                    .any(|r: &f64| (p - offset - r).abs() <= tolerance)
+            }) {
                 return false;
             }
-            if reference_peaks.iter().any(|r| *r >= tolerance
-                && r + tolerance <= extent - offset
-                && !peaks.iter().any(|p| (p - offset - r).abs() <= tolerance)) {
+            if reference_peaks.iter().any(|r| {
+                *r >= tolerance
+                    && r + tolerance <= extent - offset
+                    && !peaks.iter().any(|p| (p - offset - r).abs() <= tolerance)
+            }) {
                 return false;
             }
         }
         let (Some(&first), Some(&final_peak)) = (peaks.first(), peaks.last()) else {
-            if partial { break; }
+            if partial {
+                break;
+            }
             return false;
         };
-        if bar_index == 0 { reference_peaks = peaks.clone(); }
-        let max_gap = peaks.windows(2).map(|p| p[1] - p[0]).fold(
-            last.map_or(first, |previous| first - previous), f64::max);
+        if bar_index == 0 {
+            reference_peaks = peaks.clone();
+        }
+        let max_gap = peaks
+            .windows(2)
+            .map(|p| p[1] - p[0])
+            .fold(last.map_or(first, |previous| first - previous), f64::max);
         if max_gap + gap_slack >= half_time_period {
             return false;
         }
         last = Some(final_peak);
     }
-    if last.is_none_or(|last| extent - last + gap_slack >= half_time_period) { return false; }
+    if last.is_none_or(|last| extent - last + gap_slack >= half_time_period) {
+        return false;
+    }
     let bar = beat * 4.0;
     let span = ((bar * crate::engine::PHASE_ALIGN_BARS as f64 + beat * 0.5).ceil() as u64)
         .min(end - anchor);
     let reference = samples.window(anchor as usize * 2..(anchor + span) as usize * 2);
     let Some(reference) = crate::engine::PreparedPhaseReference::new(&*reference, 0, sr, beat)
-        else { return false; };
+    else {
+        return false;
+    };
     let mut index = 1;
     loop {
         let start = anchor + (index as f64 * bar).round() as u64;
-        if start + (2.0 * beat).ceil() as u64 > end { break; }
+        if start + (2.0 * beat).ceil() as u64 > end {
+            break;
+        }
         let pad = beat.ceil() as u64;
         let from = start - pad;
         let stop = (start + span).min(end);
         let window = samples.window(from as usize * 2..stop as usize * 2);
         let (entry, score, nudge) = reference.align(&*window, pad);
-        if score <= 0.0 || !score.is_finite()
-            || entry.abs_diff(pad) as f64 + nudge as f64 > beat * 0.125 {
+        if score <= 0.0
+            || !score.is_finite()
+            || entry.abs_diff(pad) as f64 + nudge as f64 > beat * 0.125
+        {
             return false;
         }
         index += 1;
@@ -631,7 +797,6 @@ pub fn analyze(buffer: &AudioBuffer, file_name: &str) -> Result<TrackAnalysis> {
     })
 }
 
-
 /// Reconcile independently estimated intro/outro lengths.
 ///
 /// Conservative rules (engine already shortens fades when intro/outro are short):
@@ -658,14 +823,17 @@ pub(crate) fn reconcile_intro_outro_for_track_bars(
 ) -> (u32, u32, bool, bool) {
     if (!intro.low_confidence && intro.bars > track_bars)
         || (!outro.low_confidence && outro.bars > track_bars)
-        || (!intro.low_confidence && !outro.low_confidence
+        || (!intro.low_confidence
+            && !outro.low_confidence
             && intro.bars.saturating_add(outro.bars) > track_bars)
     {
         intro.low_confidence = true;
         outro.low_confidence = true;
     }
     if intro.low_confidence && outro.low_confidence {
-        let section = SNAP_CANDIDATES.iter().copied()
+        let section = SNAP_CANDIDATES
+            .iter()
+            .copied()
             .rfind(|bars| bars.saturating_mul(2).saturating_add(OUTRO_LEAD_BARS) <= track_bars)
             .unwrap_or(SNAP_CANDIDATES[0]);
         return (section, section, true, true);
@@ -1024,9 +1192,7 @@ pub fn lock_beat_phase(
     if !best_score.is_finite() || best_score <= 0.0 {
         return approx;
     }
-    if zero_score.is_finite()
-        && zero_score > 0.0
-        && best_score < zero_score * LOCK_CLEAR_WIN_RATIO
+    if zero_score.is_finite() && zero_score > 0.0 && best_score < zero_score * LOCK_CLEAR_WIN_RATIO
     {
         best_delta = 0;
     }
@@ -1104,8 +1270,7 @@ pub fn beat_phase_comb_scores(
     }
 
     let approx_local = (approx as i64 - lo as i64) as f64;
-    let candidates =
-        score_beat_phase_candidates(&flux, approx_local, beat_frames, n_beats, radius);
+    let candidates = score_beat_phase_candidates(&flux, approx_local, beat_frames, n_beats, radius);
 
     let kick_novelty = onset_envelope(&mono, sample_rate, FLUX_HOP)
         .ok()
@@ -1565,11 +1730,13 @@ fn estimate_bpm(onset: &[f64], hop: usize, sample_rate: u32) -> Result<f64> {
     let period = |bpm| bpm_to_period_hops(bpm, hop as f64, f64::from(sample_rate));
     let z_accelerated = comb_z(onset, period(accelerated), mean, sd);
     let is_alias = comb_z(onset, period(accelerated) * 1.5, mean, sd) > z_accelerated;
-    Ok(if !is_alias && z_accelerated > comb_z(onset, period(nominal), mean, sd) {
-        accelerated
-    } else {
-        nominal
-    })
+    Ok(
+        if !is_alias && z_accelerated > comb_z(onset, period(nominal), mean, sd) {
+            accelerated
+        } else {
+            nominal
+        },
+    )
 }
 
 /// Funkot / non-Funkot label from how hard the low-band onsets lock onto the
@@ -1665,12 +1832,7 @@ impl SideLock<'_> {
         let mut z_best = z;
         let mut bpm = CLASSIFY_BPM_MIN;
         while bpm <= CLASSIFY_BPM_MAX + 1e-9 {
-            let z_here = comb_z(
-                self.novelty,
-                bpm_to_period_hops(bpm, hop_f, sr),
-                mean,
-                sd,
-            );
+            let z_here = comb_z(self.novelty, bpm_to_period_hops(bpm, hop_f, sr), mean, sd);
             if z_here > z_best {
                 z_best = z_here;
             }
@@ -1876,7 +2038,9 @@ mod is_funkot_classify_tests {
         let n = ((secs * sr / hop).ceil() as usize).max(1);
         let mut v: Vec<f64> = (0..n)
             .map(|i| {
-                let h = (i as u64).wrapping_mul(6_364_136_223_846_793_005).rotate_left(17);
+                let h = (i as u64)
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .rotate_left(17);
                 0.02 * ((h % 1000) as f64 / 1000.0)
             })
             .collect();
@@ -1894,7 +2058,13 @@ mod is_funkot_classify_tests {
     }
 
     fn classify(head: &[f64], tail: &[f64], sample_rate: u32) -> bool {
-        classify_is_funkot(side(head, sample_rate), side(tail, sample_rate), HOP, sample_rate).0
+        classify_is_funkot(
+            side(head, sample_rate),
+            side(tail, sample_rate),
+            HOP,
+            sample_rate,
+        )
+        .0
     }
 
     #[test]
@@ -2277,7 +2447,10 @@ fn pick_outro_full_drop(feats: &[BarFeat]) -> Option<SectionEstimate> {
     let enter = (floor * 1.25).max(floor + (peak - floor) * 0.25);
     let soft = enter * 0.85;
     const SUSTAIN: usize = 3;
-    if ratio[floor_hi - SUSTAIN..floor_hi].iter().all(|&v| v >= soft) {
+    if ratio[floor_hi - SUSTAIN..floor_hi]
+        .iter()
+        .all(|&v| v >= soft)
+    {
         return None;
     }
 
@@ -2392,7 +2565,6 @@ fn pick_by_candidate_scores_outro(feats: &[BarFeat]) -> Option<SectionEstimate> 
         None
     }
 }
-
 
 fn pick_section_bars(feats: &[BarFeat]) -> SectionEstimate {
     if let Some(hit) = pick_long_intro_bars(feats) {
@@ -2629,8 +2801,16 @@ fn ratio_anomaly_peak(feats: &[BarFeat], c: usize) -> f64 {
         .filter(|&i| i > 1 && i + 1 < feats.len())
         .map(|i| {
             let mut neigh = Vec::with_capacity(4);
-            neigh.extend(feats[i.saturating_sub(2)..i].iter().map(|f| f.midhigh_ratio));
-            neigh.extend(feats[(i + 1)..(i + 3).min(feats.len())].iter().map(|f| f.midhigh_ratio));
+            neigh.extend(
+                feats[i.saturating_sub(2)..i]
+                    .iter()
+                    .map(|f| f.midhigh_ratio),
+            );
+            neigh.extend(
+                feats[(i + 1)..(i + 3).min(feats.len())]
+                    .iter()
+                    .map(|f| f.midhigh_ratio),
+            );
             if neigh.is_empty() {
                 return 0.0;
             }
@@ -3124,7 +3304,11 @@ fn bar_diag_rows(
     bar_len: f64,
     dir: SectionDir,
     window: Option<(&[f32], u64)>,
-) -> Result<(Vec<BarDiag>, Option<Vec<crate::features::BarFeatures>>, usize)> {
+) -> Result<(
+    Vec<BarDiag>,
+    Option<Vec<crate::features::BarFeatures>>,
+    usize,
+)> {
     let bar_len_frames = bar_len.round().max(1.0) as u64;
     let starts = section_bar_starts(buffer, anchor, bar_len_frames, dir);
     let feats = bar_features(buffer, &starts, bar_len_frames);
@@ -3259,17 +3443,27 @@ fn measure_loudness(buffer: &AudioBuffer) -> (f64, f64) {
     (rms_dbfs, gain_db)
 }
 
-
 #[cfg(test)]
 mod section_candidate_tests {
     use super::*;
 
     fn step_features(boundary: usize, total: usize) -> Vec<BarFeat> {
-        (0..total).map(|i| {
-            let (rms, ratio) = if i < boundary { (0.1, 0.02) } else { (0.5, 0.3) };
-            BarFeat { rms, midhigh_ratio: ratio, hf_energy: rms * rms * ratio,
-                mid_energy: rms * rms * (1.0 - ratio), centroid_hz: 2000.0 }
-        }).collect()
+        (0..total)
+            .map(|i| {
+                let (rms, ratio) = if i < boundary {
+                    (0.1, 0.02)
+                } else {
+                    (0.5, 0.3)
+                };
+                BarFeat {
+                    rms,
+                    midhigh_ratio: ratio,
+                    hf_energy: rms * rms * ratio,
+                    mid_energy: rms * rms * (1.0 - ratio),
+                    centroid_hz: 2000.0,
+                }
+            })
+            .collect()
     }
 
     #[test]
@@ -3277,7 +3471,10 @@ mod section_candidate_tests {
         assert_eq!(snap_intro_bars(16), (16, false));
         assert_eq!(snap_bars(16), (16, false));
         for raw in 0..(16 - SNAP_ABS_TOLERANCE) {
-            for (name, result) in [("intro snap", snap_intro_bars(raw)), ("outro snap", snap_bars(raw))] {
+            for (name, result) in [
+                ("intro snap", snap_intro_bars(raw)),
+                ("outro snap", snap_bars(raw)),
+            ] {
                 assert!(result.1, "{name} raw={raw} claimed {result:?}");
             }
         }
@@ -3303,11 +3500,20 @@ mod section_candidate_tests {
         ] {
             if let Some(hit) = estimate {
                 println!("{name} bars={} low={}", hit.bars, hit.low_confidence);
-                if hit.bars == 8 { selected_eight.push(name); }
-                assert!(hit.low_confidence, "{name} invented a confident {}-bar boundary", hit.bars);
+                if hit.bars == 8 {
+                    selected_eight.push(name);
+                }
+                assert!(
+                    hit.low_confidence,
+                    "{name} invented a confident {}-bar boundary",
+                    hit.bars
+                );
             }
         }
-        assert!(selected_eight.is_empty(), "8 selected by {selected_eight:?}");
+        assert!(
+            selected_eight.is_empty(),
+            "8 selected by {selected_eight:?}"
+        );
     }
 
     #[test]
@@ -3327,8 +3533,13 @@ mod section_candidate_tests {
     #[test]
     fn contradictory_or_short_sections_do_not_claim_confidence() {
         for track_bars in [0, 8, 15, 16, 24, 31] {
-            let confident = SectionEstimate { bars: 16, low_confidence: false,
-                score: 20.0, sharpness: 20.0, structure_bars: 16 };
+            let confident = SectionEstimate {
+                bars: 16,
+                low_confidence: false,
+                score: 20.0,
+                sharpness: 20.0,
+                structure_bars: 16,
+            };
             let (intro, structure, il, ol) =
                 reconcile_intro_outro_for_track_bars(confident, confident, track_bars);
             assert!(il && ol, "{track_bars} bars");

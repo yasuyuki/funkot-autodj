@@ -37,7 +37,10 @@
 //! the boundary). Compare against `TrackAnalysis::outro_structure_bars`
 //! instead — see `eval_sections.rs`.
 
-#![allow(clippy::tabs_in_doc_comments, reason = "the format example shows the TSV header's real tabs")]
+#![allow(
+    clippy::tabs_in_doc_comments,
+    reason = "the format example shows the TSV header's real tabs"
+)]
 
 use std::fs;
 use std::path::Path;
@@ -140,7 +143,10 @@ fn is_tag_key(key: &str) -> bool {
         _ => return false,
     }
     let rest: Vec<char> = chars.collect();
-    !rest.is_empty() && rest.iter().all(|&c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+    !rest.is_empty()
+        && rest
+            .iter()
+            .all(|&c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
 
 fn ok_set(best: Option<u32>, extra: &[u32]) -> Vec<u32> {
@@ -158,9 +164,8 @@ fn ok_set(best: Option<u32>, extra: &[u32]) -> Vec<u32> {
 
 /// Load labels from a TSV file. See module docs for the format.
 pub fn load_labels(path: &Path) -> Result<Vec<SectionLabel>> {
-    let contents = fs::read_to_string(path).map_err(|e| {
-        Error::Labels(format!("cannot read labels file '{}': {e}", path.display()))
-    })?;
+    let contents = fs::read_to_string(path)
+        .map_err(|e| Error::Labels(format!("cannot read labels file '{}': {e}", path.display())))?;
     parse_labels(&contents)
 }
 
@@ -218,14 +223,11 @@ fn parse_u32_opt(field: &str, line_no: usize, name: &str) -> Result<Option<u32>>
     if trimmed.is_empty() {
         return Ok(None);
     }
-    trimmed
-        .parse::<u32>()
-        .map(Some)
-        .map_err(|e| {
-            Error::Labels(format!(
-                "labels line {line_no}: {name} '{field}' is not a non-negative integer: {e}"
-            ))
-        })
+    trimmed.parse::<u32>().map(Some).map_err(|e| {
+        Error::Labels(format!(
+            "labels line {line_no}: {name} '{field}' is not a non-negative integer: {e}"
+        ))
+    })
 }
 
 fn parse_ok_list(field: &str, line_no: usize, name: &str) -> Result<Vec<u32>> {
@@ -246,9 +248,8 @@ fn parse_ok_list(field: &str, line_no: usize, name: &str) -> Result<Vec<u32>> {
 }
 
 fn render_labels(labels: &[SectionLabel]) -> String {
-    let mut out = String::from(
-        "content_hash\tfile_name\tintro_best\tintro_ok\toutro_best\toutro_ok\tnote\n",
-    );
+    let mut out =
+        String::from("content_hash\tfile_name\tintro_best\tintro_ok\toutro_best\toutro_ok\tnote\n");
     for label in labels {
         out.push_str(&render_row(label));
         out.push('\n');
@@ -299,8 +300,12 @@ pub fn save_labels(path: &Path, labels: &[SectionLabel]) -> Result<()> {
             })?;
         }
     }
-    fs::write(path, render_labels(labels))
-        .map_err(|e| Error::Labels(format!("cannot write labels file '{}': {e}", path.display())))
+    fs::write(path, render_labels(labels)).map_err(|e| {
+        Error::Labels(format!(
+            "cannot write labels file '{}': {e}",
+            path.display()
+        ))
+    })
 }
 
 /// Insert or replace a label by `hash`, then persist the full set to `path`.

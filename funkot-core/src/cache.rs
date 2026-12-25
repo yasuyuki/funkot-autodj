@@ -67,10 +67,16 @@ pub(crate) fn hex_encode(bytes: &[u8]) -> String {
 }
 
 fn validate_hash(hash: &str) -> Result<()> {
-    if hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+    if hash.len() == 64
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
         Ok(())
     } else {
-        Err(Error::Cache("invalid cache hash: expected 64 lowercase ASCII hex digits".into()))
+        Err(Error::Cache(
+            "invalid cache hash: expected 64 lowercase ASCII hex digits".into(),
+        ))
     }
 }
 
@@ -100,7 +106,8 @@ impl ReadError {
             Self::Io(e) => Error::Cache(format!("cannot read cache '{}': {e}", path.display())),
             Self::Json(e) => Error::Cache(format!("corrupt cache JSON '{}': {e}", path.display())),
             Self::ConflictingManualOutros => Error::Cache(format!(
-                "cache '{}' has conflicting manual trigger and structure", path.display()
+                "cache '{}' has conflicting manual trigger and structure",
+                path.display()
             )),
         }
     }
@@ -128,7 +135,8 @@ fn read_entry(path: &Path) -> std::result::Result<CacheLookup, ReadError> {
         analysis.needs_reanalysis = true;
     }
     if !analysis.outro_bars_manual
-        && analysis.outro_bars > track_bars_or_estimate(&analysis).saturating_sub(analysis.intro_bars)
+        && analysis.outro_bars
+            > track_bars_or_estimate(&analysis).saturating_sub(analysis.intro_bars)
     {
         derive_outro_from_structure(&mut analysis);
     }
@@ -199,13 +207,22 @@ struct CacheWriter {
 impl CacheWriter {
     fn acquire(cache_dir: &Path) -> Result<Self> {
         fs::create_dir_all(cache_dir).map_err(|e| {
-            Error::Cache(format!("cannot create cache dir '{}': {e}", cache_dir.display()))
+            Error::Cache(format!(
+                "cannot create cache dir '{}': {e}",
+                cache_dir.display()
+            ))
         })?;
         let turn = WRITE_TURN.lock().unwrap_or_else(|e| e.into_inner());
         let path = cache_dir.join(WRITE_LOCK);
-        let file = fs::OpenOptions::new().create(true).truncate(false).read(true).write(true)
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
             .open(&path)
-            .map_err(|e| Error::Cache(format!("cannot open cache lock '{}': {e}", path.display())))?;
+            .map_err(|e| {
+                Error::Cache(format!("cannot open cache lock '{}': {e}", path.display()))
+            })?;
         let held = match lock_file(&file) {
             Ok(()) => true,
             // Android answers `Unsupported`; keep writing with in-process
@@ -218,14 +235,22 @@ impl CacheWriter {
                 false
             }
             Err(e) => {
-                return Err(Error::Cache(format!("cannot lock cache '{}': {e}", path.display())))
+                return Err(Error::Cache(format!(
+                    "cannot lock cache '{}': {e}",
+                    path.display()
+                )))
             }
         };
-        Ok(Self { _lock: held.then_some(file), _turn: turn })
+        Ok(Self {
+            _lock: held.then_some(file),
+            _turn: turn,
+        })
     }
 
     fn write(&self, path: &Path, analysis: &TrackAnalysis) -> Result<()> {
-        let mut file = tempfile::Builder::new().prefix(".cache-").suffix(".tmp")
+        let mut file = tempfile::Builder::new()
+            .prefix(".cache-")
+            .suffix(".tmp")
             .tempfile_in(path.parent().expect("cache entry has a parent"))
             .map_err(|e| Error::Cache(format!("cannot create cache temporary file: {e}")))?;
         // Write directly to an exclusively created sibling; no target is changed
@@ -236,9 +261,14 @@ impl CacheWriter {
             file.write_all(b"{").unwrap();
             fail_write(WriteStage::DuringWrite)?;
         }
-        serde_json::to_writer_pretty(&mut file, analysis)
-            .map_err(|e| Error::Cache(format!("cannot serialize/write cache '{}': {e}", path.display())))?;
-        file.as_file().sync_all()
+        serde_json::to_writer_pretty(&mut file, analysis).map_err(|e| {
+            Error::Cache(format!(
+                "cannot serialize/write cache '{}': {e}",
+                path.display()
+            ))
+        })?;
+        file.as_file()
+            .sync_all()
             .map_err(|e| Error::Cache(format!("cannot sync cache '{}': {e}", path.display())))?;
         #[cfg(test)]
         fail_write(WriteStage::BeforeReplace)?;
@@ -255,7 +285,8 @@ fn reconcile_manual(latest: &TrackAnalysis, mut incoming: TrackAnalysis) -> Trac
     incoming.intro_bars_manual = false;
     incoming.outro_bars_manual = false;
     incoming.outro_structure_bars_manual = false;
-    if !latest.intro_bars_manual && !latest.outro_bars_manual && !latest.outro_structure_bars_manual {
+    if !latest.intro_bars_manual && !latest.outro_bars_manual && !latest.outro_structure_bars_manual
+    {
         return incoming;
     }
     let mut merged = apply_manual_overrides(latest, incoming);
@@ -263,10 +294,17 @@ fn reconcile_manual(latest: &TrackAnalysis, mut incoming: TrackAnalysis) -> Trac
     merged
 }
 
-fn commit_analysis(cache_dir: &Path, hash: &str, analysis: &TrackAnalysis) -> Result<TrackAnalysis> {
+fn commit_analysis(
+    cache_dir: &Path,
+    hash: &str,
+    analysis: &TrackAnalysis,
+) -> Result<TrackAnalysis> {
     let path = cache_path(cache_dir, hash)?;
     if analysis.version != CACHE_VERSION {
-        return Err(Error::Cache(format!("cannot store analysis version {}, expected {CACHE_VERSION}", analysis.version)));
+        return Err(Error::Cache(format!(
+            "cannot store analysis version {}, expected {CACHE_VERSION}",
+            analysis.version
+        )));
     }
     let writer = CacheWriter::acquire(cache_dir)?;
     let merged = match read_entry(&path).map_err(|e| e.diagnostic(&path))? {
@@ -337,7 +375,10 @@ pub fn purge_auto(cache_dir: &Path) -> Result<PurgeStats> {
         }
         let mut analysis = match read_entry(&path) {
             Ok(CacheLookup::Hit(a)) => a,
-            Ok(_) => { stats.skipped += 1; continue; }
+            Ok(_) => {
+                stats.skipped += 1;
+                continue;
+            }
             Err(ReadError::Json(e)) => {
                 log::warn!("purge skipped corrupt cache '{}': {e}", path.display());
                 stats.skipped += 1;
@@ -368,7 +409,11 @@ fn strip_auto_fields(a: &mut TrackAnalysis) {
     let intro_m = a.intro_bars_manual;
     let outro_m = a.outro_bars_manual;
     let structure_m = a.outro_structure_bars_manual;
-    let outro_structure_bars = if structure_m { a.outro_structure_bars } else { 0 };
+    let outro_structure_bars = if structure_m {
+        a.outro_structure_bars
+    } else {
+        0
+    };
     *a = TrackAnalysis {
         version: a.version,
         file_name: a.file_name.clone(),
@@ -417,14 +462,21 @@ fn track_bars_or_estimate(a: &TrackAnalysis) -> u32 {
 }
 
 fn automatic_both_low_geometry_is_impossible(a: &TrackAnalysis) -> bool {
-    if a.intro_bars_manual || a.outro_bars_manual || a.outro_structure_bars_manual
-        || !a.intro_bars_low_confidence || !a.outro_bars_low_confidence {
+    if a.intro_bars_manual
+        || a.outro_bars_manual
+        || a.outro_structure_bars_manual
+        || !a.intro_bars_low_confidence
+        || !a.outro_bars_low_confidence
+    {
         return false;
     }
     let track_bars = if a.track_bars > 0 {
         Some(a.track_bars)
-    } else if a.sample_rate > 0 && a.outro_bpm.is_finite() && a.outro_bpm > 0.0
-        && a.total_frames >= a.first_downbeat {
+    } else if a.sample_rate > 0
+        && a.outro_bpm.is_finite()
+        && a.outro_bpm > 0.0
+        && a.total_frames >= a.first_downbeat
+    {
         Some(track_bars_or_estimate(a))
     } else {
         None
@@ -481,7 +533,8 @@ fn require_entry(path: &Path) -> Result<TrackAnalysis> {
         CacheLookup::Hit(a) => Ok(a),
         CacheLookup::Missing => Err(Error::Cache(format!("no cache entry '{}'", path.display()))),
         CacheLookup::VersionMismatch(version) => Err(Error::Cache(format!(
-            "cache '{}' has version {version}, expected {CACHE_VERSION}", path.display()
+            "cache '{}' has version {version}, expected {CACHE_VERSION}",
+            path.display()
         ))),
     }
 }
@@ -565,11 +618,7 @@ pub fn set_manual_bars(
 ///
 /// Clears `outro_bars_manual`: the trigger is derived again from here on.
 /// `needs_reanalysis` is preserved, as in [`set_manual_bars`].
-pub fn set_manual_structure_bars(
-    cache_dir: &Path,
-    hash: &str,
-    bars: u32,
-) -> Result<TrackAnalysis> {
+pub fn set_manual_structure_bars(cache_dir: &Path, hash: &str, bars: u32) -> Result<TrackAnalysis> {
     let path = cache_path(cache_dir, hash)?;
     let writer = CacheWriter::acquire(cache_dir)?;
     let mut analysis = require_entry(&path)?;
@@ -607,7 +656,9 @@ pub fn get_or_analyze(
     let analysis = crate::analysis::analyze(buffer, file_name)?;
     #[cfg(test)]
     BEFORE_ANALYSIS_COMMIT.with(|hook| {
-        if let Some(before_commit) = hook.borrow_mut().take() { before_commit(); }
+        if let Some(before_commit) = hook.borrow_mut().take() {
+            before_commit();
+        }
     });
     commit_analysis(cache_dir, &hash, &analysis)
 }
@@ -694,7 +745,10 @@ pub fn provisional(buffer: &AudioBuffer, file_name: &str) -> TrackAnalysis {
 
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WriteStage { DuringWrite, BeforeReplace }
+enum WriteStage {
+    DuringWrite,
+    BeforeReplace,
+}
 
 #[cfg(test)]
 thread_local! {
@@ -708,8 +762,12 @@ fn fail_write(stage: WriteStage) -> Result<()> {
     WRITE_FAILURE.with(|f| {
         if f.get() == Some(stage) {
             f.set(None);
-            Err(Error::Cache(format!("injected cache write failure: {stage:?}")))
-        } else { Ok(()) }
+            Err(Error::Cache(format!(
+                "injected cache write failure: {stage:?}"
+            )))
+        } else {
+            Ok(())
+        }
     })
 }
 
@@ -798,7 +856,9 @@ mod tests {
                 old.outro_structure_bars_manual = outro_mode == 2;
                 let original = serde_json::to_vec(&old).unwrap();
                 fs::write(&path, &original).unwrap();
-                let CacheLookup::Hit(stale) = load_checked(dir.path(), &hash).unwrap() else { panic!("previous version not read"); };
+                let CacheLookup::Hit(stale) = load_checked(dir.path(), &hash).unwrap() else {
+                    panic!("previous version not read");
+                };
                 assert_eq!(stale.version, PREVIOUS_CACHE_VERSION);
                 assert!(stale.needs_reanalysis);
                 assert_eq!(fs::read(&path).unwrap(), original);
@@ -825,7 +885,8 @@ mod tests {
                 }
                 assert_eq!(result.version, CACHE_VERSION);
                 assert!(!result.needs_reanalysis);
-                let persisted: TrackAnalysis = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                let persisted: TrackAnalysis =
+                    serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
                 let (restarted, analyzed) = fill_missing(&source, dir.path(), &buffer).unwrap();
                 assert!(!analyzed);
                 assert_eq!(restarted, persisted);
@@ -852,13 +913,19 @@ mod tests {
             fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
             let cache = dir.path().to_path_buf();
             let key = hash.clone();
-            BEFORE_ANALYSIS_COMMIT.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
-                match edit {
-                    0 => { edit_bars(&cache, &key, Some(16), Some(16), false).unwrap(); }
-                    1 => { set_manual_structure_bars(&cache, &key, 8).unwrap(); }
-                    _ => { set_manual_bars(&cache, &key, None, Some(8)).unwrap(); }
-                }
-            })));
+            BEFORE_ANALYSIS_COMMIT.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || match edit {
+                    0 => {
+                        edit_bars(&cache, &key, Some(16), Some(16), false).unwrap();
+                    }
+                    1 => {
+                        set_manual_structure_bars(&cache, &key, 8).unwrap();
+                    }
+                    _ => {
+                        set_manual_bars(&cache, &key, None, Some(8)).unwrap();
+                    }
+                }))
+            });
             let result = get_or_analyze(&source, dir.path(), &buffer).unwrap();
             assert_eq!(result.intro_bars_manual, edit != 0);
             assert_eq!(result.outro_bars_manual, edit == 2);
@@ -914,9 +981,11 @@ mod tests {
         let newer = serde_json::to_vec(&unknown).unwrap();
         let newer_copy = newer.clone();
         let target = path.clone();
-        BEFORE_ANALYSIS_COMMIT.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
-            fs::write(&target, newer_copy).unwrap();
-        })));
+        BEFORE_ANALYSIS_COMMIT.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                fs::write(&target, newer_copy).unwrap();
+            }))
+        });
         assert!(get_or_analyze(&source, dir.path(), &buffer).is_err());
         assert_eq!(fs::read(&path).unwrap(), newer);
     }
@@ -934,7 +1003,11 @@ mod tests {
         old.outro_structure_bars_manual = true;
         let original = serde_json::to_vec(&old).unwrap();
         fs::write(&path, &original).unwrap();
-        let empty = AudioBuffer { sample_rate: 44_100, frames: 0, samples: vec![] };
+        let empty = AudioBuffer {
+            sample_rate: 44_100,
+            frames: 0,
+            samples: vec![],
+        };
         assert!(get_or_analyze(&source, dir.path(), &empty).is_err());
         assert_eq!(fs::read(&path).unwrap(), original);
         assert_eq!(purge_auto(dir.path()).unwrap().cleared, 1);
@@ -955,11 +1028,10 @@ mod tests {
 
         let result = set_manual_bars(dir.path(), hash, None, Some(32)).unwrap();
 
-        let bar_len = (60.0 / result.outro_bpm
-            * f64::from(result.sample_rate)
-            * f64::from(BEATS_PER_BAR))
-        .round()
-        .max(1.0) as u64;
+        let bar_len =
+            (60.0 / result.outro_bpm * f64::from(result.sample_rate) * f64::from(BEATS_PER_BAR))
+                .round()
+                .max(1.0) as u64;
         let expected_outro_start = result.total_frames - 32 * bar_len;
 
         assert_eq!(result.outro_bars, 32);
@@ -1002,7 +1074,10 @@ mod tests {
 
         let result = set_manual_bars(dir.path(), hash, Some(48), None).unwrap();
         assert_eq!(result.outro_bars, 20);
-        assert!(result.outro_bars_manual, "the earlier outro edit must survive");
+        assert!(
+            result.outro_bars_manual,
+            "the earlier outro edit must survive"
+        );
         assert!(result.intro_bars_manual);
     }
 
@@ -1072,11 +1147,10 @@ mod tests {
         );
         assert!(!result.outro_bars_low_confidence);
 
-        let bar_len = (60.0 / result.outro_bpm
-            * f64::from(result.sample_rate)
-            * f64::from(BEATS_PER_BAR))
-        .round()
-        .max(1.0) as u64;
+        let bar_len =
+            (60.0 / result.outro_bpm * f64::from(result.sample_rate) * f64::from(BEATS_PER_BAR))
+                .round()
+                .max(1.0) as u64;
         assert_eq!(result.outro_start, result.total_frames - 48 * bar_len);
         assert_eq!(load(dir.path(), hash).unwrap(), result);
     }
@@ -1190,16 +1264,35 @@ mod tests {
         fs::write(&outside, &original).unwrap();
         let long = "a".repeat(65);
         let absolute = dir.path().join("outside").to_string_lossy().into_owned();
-        for hash in ["", "../outside", "..\\outside", "/outside", "C:\\outside", "C:/outside",
-                     "a/b", "a\\b", "abc", &long, &"g".repeat(64), &"A".repeat(64), &absolute] {
-            assert!(load_checked(&cache, hash).unwrap_err().to_string().contains("invalid cache hash"));
+        for hash in [
+            "",
+            "../outside",
+            "..\\outside",
+            "/outside",
+            "C:\\outside",
+            "C:/outside",
+            "a/b",
+            "a\\b",
+            "abc",
+            &long,
+            &"g".repeat(64),
+            &"A".repeat(64),
+            &absolute,
+        ] {
+            assert!(load_checked(&cache, hash)
+                .unwrap_err()
+                .to_string()
+                .contains("invalid cache hash"));
             assert!(load(&cache, hash).is_none());
             assert!(store(&cache, hash, &sample_analysis()).is_err());
             assert!(set_manual_bars(&cache, hash, Some(1), None).is_err());
             assert!(set_manual_structure_bars(&cache, hash, 1).is_err());
             assert!(edit_bars(&cache, hash, Some(1), Some(1), false).is_err());
         }
-        assert!(!cache.exists(), "validation must precede any directory/lock creation");
+        assert!(
+            !cache.exists(),
+            "validation must precede any directory/lock creation"
+        );
         assert_eq!(fs::read(outside).unwrap(), original);
     }
 
@@ -1207,19 +1300,33 @@ mod tests {
     fn checked_load_distinguishes_miss_version_corruption_and_io() {
         let dir = TempDir::new("read-errors");
         let path = cache_path(dir.path(), TEST_HASH).unwrap();
-        assert!(matches!(load_checked(dir.path(), TEST_HASH).unwrap(), CacheLookup::Missing));
+        assert!(matches!(
+            load_checked(dir.path(), TEST_HASH).unwrap(),
+            CacheLookup::Missing
+        ));
         let mut old = sample_analysis();
         old.version = PREVIOUS_CACHE_VERSION - 1;
         fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
-        assert!(matches!(load_checked(dir.path(), TEST_HASH).unwrap(), CacheLookup::VersionMismatch(v) if v == PREVIOUS_CACHE_VERSION - 1));
-        assert!(set_manual_bars(dir.path(), TEST_HASH, Some(1), None).unwrap_err().to_string().contains(&format!("version {}", PREVIOUS_CACHE_VERSION - 1)));
+        assert!(
+            matches!(load_checked(dir.path(), TEST_HASH).unwrap(), CacheLookup::VersionMismatch(v) if v == PREVIOUS_CACHE_VERSION - 1)
+        );
+        assert!(set_manual_bars(dir.path(), TEST_HASH, Some(1), None)
+            .unwrap_err()
+            .to_string()
+            .contains(&format!("version {}", PREVIOUS_CACHE_VERSION - 1)));
         fs::write(&path, "{broken").unwrap();
-        assert!(load_checked(dir.path(), TEST_HASH).unwrap_err().to_string().contains("corrupt cache JSON"));
+        assert!(load_checked(dir.path(), TEST_HASH)
+            .unwrap_err()
+            .to_string()
+            .contains("corrupt cache JSON"));
         assert!(store(dir.path(), TEST_HASH, &sample_analysis()).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "{broken");
         fs::remove_file(&path).unwrap();
         fs::create_dir(&path).unwrap();
-        assert!(load_checked(dir.path(), TEST_HASH).unwrap_err().to_string().contains("cannot read cache"));
+        assert!(load_checked(dir.path(), TEST_HASH)
+            .unwrap_err()
+            .to_string()
+            .contains("cannot read cache"));
         assert!(store(dir.path(), TEST_HASH, &sample_analysis()).is_err());
     }
 
@@ -1227,11 +1334,17 @@ mod tests {
     fn previous_version_impossible_auto_both_low_cache_reanalyzes_and_persists_repaired_geometry() {
         let dir = TempDir::new("previous-version-short-geometry");
         let buffer = crate::testutil::synth_track_with_options(crate::testutil::SynthOptions {
-            bpm: 180.0, intro_bars: 16, main_bars: 58, outro_bars: 16,
-            sample_rate: 44_100, intro_outro_midhigh: true,
+            bpm: 180.0,
+            intro_bars: 16,
+            main_bars: 58,
+            outro_bars: 16,
+            sample_rate: 44_100,
+            intro_outro_midhigh: true,
             ..crate::testutil::SynthOptions::default()
         });
-        for (label, stored_track_bars, stored_outro) in [("pixel", 90, 64), ("unknown-duration", 0, 80)] {
+        for (label, stored_track_bars, stored_outro) in
+            [("pixel", 90, 64), ("unknown-duration", 0, 80)]
+        {
             let source = dir.path().join(format!("{label}.wav"));
             fs::write(&source, format!("synthetic source identity {label}")).unwrap();
             let hash = content_hash(&source).unwrap();
@@ -1246,7 +1359,15 @@ mod tests {
             assert!(load(dir.path(), &hash).unwrap().needs_reanalysis, "{label}");
 
             let repaired = get_or_analyze(&source, dir.path(), &buffer).unwrap();
-            assert_eq!((repaired.intro_bars, repaired.outro_structure_bars, repaired.outro_bars), (32, 32, 48), "{label}");
+            assert_eq!(
+                (
+                    repaired.intro_bars,
+                    repaired.outro_structure_bars,
+                    repaired.outro_bars
+                ),
+                (32, 32, 48),
+                "{label}"
+            );
             assert!(!repaired.needs_reanalysis);
             assert!(repaired.intro_bars + repaired.outro_bars <= repaired.track_bars);
             assert_eq!(load(dir.path(), &hash).unwrap(), repaired);
@@ -1256,8 +1377,16 @@ mod tests {
     #[test]
     fn cached_derived_trigger_clips_without_changing_manual_fields_or_disk() {
         let dir = TempDir::new("previous-version-protected-geometry");
-        for (number, label) in ["intro_manual", "outro_manual", "structure_manual",
-            "intro_confident", "outro_confident"].into_iter().enumerate() {
+        for (number, label) in [
+            "intro_manual",
+            "outro_manual",
+            "structure_manual",
+            "intro_confident",
+            "outro_confident",
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let mut protected = sample_analysis();
             protected.track_bars = 90;
             protected.intro_bars = 64;
@@ -1278,13 +1407,18 @@ mod tests {
             let bytes = serde_json::to_vec_pretty(&protected).unwrap();
             fs::write(&path, &bytes).unwrap();
             let loaded = load_checked(dir.path(), &hash).unwrap();
-            let CacheLookup::Hit(loaded) = loaded else { panic!("{label} entry was not a hit"); };
+            let CacheLookup::Hit(loaded) = loaded else {
+                panic!("{label} entry was not a hit");
+            };
             if !protected.outro_bars_manual {
                 protected.outro_bars = 26;
                 recompute_outro_start(&mut protected);
             }
             assert_eq!(loaded, protected, "{label} semantics");
-            assert!(!loaded.needs_reanalysis, "{label} entry must remain complete");
+            assert!(
+                !loaded.needs_reanalysis,
+                "{label} entry must remain complete"
+            );
             assert_eq!(fs::read(path).unwrap(), bytes, "{label} bytes");
         }
     }
@@ -1310,9 +1444,17 @@ mod tests {
         fs::write(&source, "permission identity").unwrap();
         let hash = content_hash(&source).unwrap();
         let inaccessible = cache_path(dir.path(), &hash).unwrap();
-        fs::write(&inaccessible, serde_json::to_vec(&sample_analysis()).unwrap()).unwrap();
+        fs::write(
+            &inaccessible,
+            serde_json::to_vec(&sample_analysis()).unwrap(),
+        )
+        .unwrap();
         fs::set_permissions(&inaccessible, fs::Permissions::from_mode(0o0)).unwrap();
-        let empty = crate::decode::AudioBuffer { samples: vec![], sample_rate: 44_100, frames: 0 };
+        let empty = crate::decode::AudioBuffer {
+            samples: vec![],
+            sample_rate: 44_100,
+            frames: 0,
+        };
         let error = get_or_analyze(&source, dir.path(), &empty).unwrap_err();
         assert!(error.to_string().contains("cannot read cache"), "{error}");
         fs::set_permissions(&inaccessible, fs::Permissions::from_mode(0o600)).unwrap();
@@ -1333,17 +1475,34 @@ mod tests {
         new.file_name = "replacement.wav".into();
         for stage in [WriteStage::DuringWrite, WriteStage::BeforeReplace] {
             WRITE_FAILURE.with(|f| f.set(Some(stage)));
-            assert!(store(dir.path(), TEST_HASH, &new).unwrap_err().to_string().contains("injected"));
+            assert!(store(dir.path(), TEST_HASH, &new)
+                .unwrap_err()
+                .to_string()
+                .contains("injected"));
             assert_eq!(fs::read(&path).unwrap(), bytes);
-            assert_eq!(fs::read_to_string(&other).unwrap(), "owned by another writer");
-            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3, "only entry, lock, other temp");
+            assert_eq!(
+                fs::read_to_string(&other).unwrap(),
+                "owned by another writer"
+            );
+            assert_eq!(
+                fs::read_dir(dir.path()).unwrap().count(),
+                3,
+                "only entry, lock, other temp"
+            );
         }
         let writer = CacheWriter::acquire(dir.path()).unwrap();
         let destination = dir.path().join("blocked.json");
         fs::create_dir(&destination).unwrap();
         fs::write(destination.join("sentinel"), "keep").unwrap();
-        assert!(writer.write(&destination, &new).unwrap_err().to_string().contains("cannot replace"));
-        assert_eq!(fs::read_to_string(destination.join("sentinel")).unwrap(), "keep");
+        assert!(writer
+            .write(&destination, &new)
+            .unwrap_err()
+            .to_string()
+            .contains("cannot replace"));
+        assert_eq!(
+            fs::read_to_string(destination.join("sentinel")).unwrap(),
+            "keep"
+        );
         assert_eq!(fs::read(&path).unwrap(), bytes);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 4);
     }
@@ -1395,7 +1554,9 @@ mod tests {
                 let cache = dir.path();
                 scope.spawn(move || {
                     barrier.wait();
-                    for _ in 0..32 { store(cache, TEST_HASH, snapshot).unwrap(); }
+                    for _ in 0..32 {
+                        store(cache, TEST_HASH, snapshot).unwrap();
+                    }
                 });
             }
             barrier.wait();
@@ -1404,7 +1565,10 @@ mod tests {
                     CacheLookup::Hit(value) => value,
                     other => panic!("replacement exposed a gap: {other:?}"),
                 };
-                assert!(value == a || value == b, "reader observed a partial/mixed snapshot");
+                assert!(
+                    value == a || value == b,
+                    "reader observed a partial/mixed snapshot"
+                );
             }
         });
     }
@@ -1418,7 +1582,14 @@ mod tests {
         store(dir.path(), TEST_HASH, &stale).unwrap();
         let saved = load(dir.path(), TEST_HASH).unwrap();
         assert!(saved.intro_bars_manual && saved.outro_structure_bars_manual);
-        assert_eq!((saved.intro_bars, saved.outro_structure_bars, saved.outro_bars), (12, 32, 48));
+        assert_eq!(
+            (
+                saved.intro_bars,
+                saved.outro_structure_bars,
+                saved.outro_bars
+            ),
+            (12, 32, 48)
+        );
         set_manual_bars(dir.path(), TEST_HASH, None, Some(24)).unwrap();
         store(dir.path(), TEST_HASH, &saved).unwrap();
         let saved = load(dir.path(), TEST_HASH).unwrap();
@@ -1427,7 +1598,11 @@ mod tests {
         edit_bars(dir.path(), TEST_HASH, Some(8), Some(16), false).unwrap();
         store(dir.path(), TEST_HASH, &saved).unwrap();
         let saved = load(dir.path(), TEST_HASH).unwrap();
-        assert!(!saved.intro_bars_manual && !saved.outro_bars_manual && !saved.outro_structure_bars_manual);
+        assert!(
+            !saved.intro_bars_manual
+                && !saved.outro_bars_manual
+                && !saved.outro_structure_bars_manual
+        );
     }
 
     #[test]
@@ -1441,9 +1616,11 @@ mod tests {
         purge_auto(dir.path()).unwrap();
         let cache = dir.path().to_path_buf();
         let key = hash.clone();
-        BEFORE_ANALYSIS_COMMIT.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
-            edit_bars(&cache, &key, Some(12), Some(16), true).unwrap();
-        })));
+        BEFORE_ANALYSIS_COMMIT.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                edit_bars(&cache, &key, Some(12), Some(16), true).unwrap();
+            }))
+        });
         let buffer = crate::testutil::synth_track(180.0, 16, 16, 16, 44_100);
         let result = get_or_analyze(&source, dir.path(), &buffer).unwrap();
         assert!(result.intro_bars_manual && result.outro_structure_bars_manual);
@@ -1451,9 +1628,8 @@ mod tests {
         assert!(!result.needs_reanalysis);
         // Compare the persisted representation: the default JSON f64 parser
         // need not reproduce every in-memory analysis bit on every platform.
-        let persisted: TrackAnalysis = serde_json::from_slice(
-            &serde_json::to_vec_pretty(&result).unwrap(),
-        ).unwrap();
+        let persisted: TrackAnalysis =
+            serde_json::from_slice(&serde_json::to_vec_pretty(&result).unwrap()).unwrap();
         assert_eq!(persisted, load(dir.path(), &hash).unwrap());
     }
 
@@ -1473,7 +1649,9 @@ mod tests {
             let mut edited = sample_analysis();
             edited.intro_bars = 12;
             edited.intro_bars_manual = true;
-            writer.write(&cache_path(cache, TEST_HASH).unwrap(), &edited).unwrap();
+            writer
+                .write(&cache_path(cache, TEST_HASH).unwrap(), &edited)
+                .unwrap();
             drop(writer);
             let stats = purge.join().unwrap();
             assert_eq!((stats.deleted, stats.cleared, stats.skipped), (0, 1, 0));
@@ -1487,7 +1665,8 @@ mod tests {
     #[ignore = "subprocess helper for multiprocess_manual_updates; not a standalone test"]
     fn process_writer() {
         use std::io::Write;
-        let dir = std::path::PathBuf::from(std::env::var_os("FUNKOT_CACHE_TEST_DIR").expect("test dir"));
+        let dir =
+            std::path::PathBuf::from(std::env::var_os("FUNKOT_CACHE_TEST_DIR").expect("test dir"));
         let side = std::env::var("FUNKOT_CACHE_TEST_SIDE").unwrap();
         println!("CACHE_WRITER_READY");
         std::io::stdout().flush().unwrap();
@@ -1505,20 +1684,40 @@ mod tests {
         let dir = TempDir::new("processes");
         store(dir.path(), TEST_HASH, &sample_analysis()).unwrap();
         let lock = CacheWriter::acquire(dir.path()).unwrap();
-        let second = fs::OpenOptions::new().read(true).write(true).open(dir.path().join(WRITE_LOCK)).unwrap();
-        assert!(matches!(second.try_lock(), Err(fs::TryLockError::WouldBlock)));
+        let second = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(dir.path().join(WRITE_LOCK))
+            .unwrap();
+        assert!(matches!(
+            second.try_lock(),
+            Err(fs::TryLockError::WouldBlock)
+        ));
         let mut children = Vec::new();
         for side in ["intro", "structure"] {
             let mut child = Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "cache::tests::process_writer", "--ignored", "--nocapture"])
-                .env("FUNKOT_CACHE_TEST_DIR", dir.path()).env("FUNKOT_CACHE_TEST_SIDE", side)
-                .stdout(Stdio::piped()).spawn().unwrap();
+                .args([
+                    "--exact",
+                    "cache::tests::process_writer",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env("FUNKOT_CACHE_TEST_DIR", dir.path())
+                .env("FUNKOT_CACHE_TEST_SIDE", side)
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
             let stdout = child.stdout.take().unwrap();
             let mut reader = BufReader::new(stdout);
             loop {
                 let mut line = String::new();
-                assert!(reader.read_line(&mut line).unwrap() > 0, "child exited before readiness");
-                if line.contains("CACHE_WRITER_READY") { break; }
+                assert!(
+                    reader.read_line(&mut line).unwrap() > 0,
+                    "child exited before readiness"
+                );
+                if line.contains("CACHE_WRITER_READY") {
+                    break;
+                }
             }
             children.push((child, reader));
         }
@@ -1532,5 +1731,4 @@ mod tests {
         assert!(result.intro_bars_manual && result.outro_structure_bars_manual);
         assert_eq!((result.intro_bars, result.outro_structure_bars), (12, 32));
     }
-
 }
