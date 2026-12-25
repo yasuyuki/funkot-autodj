@@ -471,7 +471,9 @@ pub(super) fn names(dir: &Directory) -> io::Result<Vec<String>> {
                 return Err(invalid("invalid directory name"));
             }
             let wide: Vec<_> = bytes[offset + 104..offset + 104 + len]
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|s| u16::from_le_bytes([s[0], s[1]]))
                 .collect();
             if let Ok(name) = String::from_utf16(&wide) {
