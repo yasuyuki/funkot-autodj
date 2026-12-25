@@ -3402,6 +3402,13 @@ impl Engine {
                 self.replay_upgrade_pending = false;
             }
             deck.playhead = playhead;
+            // A preview has no outro, so playback can already be inside the full
+            // track's. Hand over on its next bar line; at the outro start itself the
+            // ordinary transition is on time (#103).
+            if full && playhead > deck.track.outro_start_out {
+                self.awaiting_next_at_outro = true;
+                self.outro_anchor = deck.track.outro_start_out;
+            }
             deck.upgrade_fade = Some(UpgradeFade {
                 track: old,
                 playhead: old_playhead,
@@ -10033,6 +10040,148 @@ mod natural_handoff_tests {
             );
             drop(messages);
         }
+    }
+
+    /// The first `bars` bars of `full`, marked the way the loader marks a preview.
+    fn handoff_preview(full: &PreparedTrack, bars: u64) -> PreparedTrack {
+        let frames = bars * BAR;
+        PreparedTrack {
+            samples: Arc::new(
+                (0..frames as usize * 2)
+                    .map(|sample| full.samples.at(sample))
+                    .collect(),
+            ),
+            frames,
+            outro_start_out: frames,
+            outro_end_anchored_out: frames,
+            outro_bars: 0,
+            preview: true,
+            ..full.clone()
+        }
+    }
+
+    /// Plays a preview that reaches into the outro of `full` and delivers `full`
+    /// at `upgrade_at`. The sender keeps the loader channel open.
+    fn engine_upgraded_at(
+        full: PreparedTrack,
+        next: Option<PreparedTrack>,
+        upgrade_at: u64,
+    ) -> (Engine, SyncSender<LoaderMsg>) {
+        let preview = handoff_preview(&full, full.frames / BAR - 1);
+        let tracks = std::iter::once(preview).chain(next).collect();
+        let mut engine = Engine::from_prepared(handoff_options(), tracks).unwrap();
+        engine.set_realtime(true);
+        let (messages, loader_rx) = mpsc::sync_channel(2);
+        engine.loader_rx = loader_rx;
+        engine.loader_exhausted = false;
+        engine.poll_events();
+        render_frames(&mut engine, upgrade_at);
+        assert!(engine.poll_events().is_empty(), "the preview plays alone");
+        messages.send(LoaderMsg::Upgrade(full, None)).unwrap();
+        engine.poll_events();
+        let active = engine.active.as_ref().expect("first track active");
+        assert!(!active.track.preview, "full track adopted");
+        assert_eq!(active.playhead, upgrade_at);
+        (engine, messages)
+    }
+
+    /// Renders to the next automatic transition and returns the outgoing playhead
+    /// it started at.
+    fn automatic_transition_start(engine: &mut Engine, from: u64) -> u64 {
+        let (frames, events) = render_until_event(engine, 40 * BAR);
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                EngineEvent::TransitionStarted {
+                    navigation: None,
+                    ..
+                }
+            )),
+            "missing transition: {events:?}"
+        );
+        from + frames - 1
+    }
+
+    #[test]
+    fn full_track_adopted_after_its_outro_started_fades_on_a_bar_with_remaining_material() {
+        for (upgrade_at, expected_start, expected_fade_end) in [
+            (20 * BAR, 24 * BAR, 8 * BAR),
+            (24 * BAR, 24 * BAR, 8 * BAR),
+            (24 * BAR + 1, 25 * BAR, 8 * BAR),
+            (28 * BAR + BAR / 2, 29 * BAR, 8 * BAR),
+            (34 * BAR + BAR / 2, 35 * BAR, 4 * BAR),
+        ] {
+            let (mut engine, _messages) = engine_upgraded_at(
+                handoff_track(0, 24, 16),
+                Some(handoff_track(1, 24, 16)),
+                upgrade_at,
+            );
+            assert_eq!(engine.ready_ahead(), 1, "successor ready first");
+            let waits = engine.awaiting_next_at_outro;
+            assert_eq!(
+                engine.frames_until_transition(),
+                Some((24 * BAR).saturating_sub(upgrade_at))
+            );
+            assert_eq!(
+                automatic_transition_start(&mut engine, upgrade_at),
+                expected_start,
+                "full track at {upgrade_at}: crossfade must start on an outro bar line"
+            );
+            let transition = engine.transition.as_ref().expect("crossfade active");
+            assert!(!transition.simple, "full track at {upgrade_at}");
+            assert_eq!(waits, upgrade_at > 24 * BAR);
+            assert_eq!(
+                transition.fade_out_end, expected_fade_end,
+                "full track at {upgrade_at}: plan must fit the remaining outro"
+            );
+            assert!(!engine.awaiting_next_at_outro);
+        }
+    }
+
+    #[test]
+    fn full_track_adopted_after_its_outro_started_waits_for_a_late_successor() {
+        let upgrade_at = 28 * BAR + BAR / 2;
+        let (mut engine, messages) = engine_upgraded_at(handoff_track(0, 24, 16), None, upgrade_at);
+        assert!(engine.awaiting_next_at_outro);
+        render_frames(&mut engine, BAR);
+        messages
+            .send(LoaderMsg::Ready(handoff_track(1, 24, 16), None))
+            .unwrap();
+        assert_eq!(
+            automatic_transition_start(&mut engine, upgrade_at + BAR),
+            30 * BAR
+        );
+    }
+
+    #[test]
+    fn full_track_adopted_too_late_for_a_fade_starts_the_successor_solo() {
+        let upgrade_at = 38 * BAR + BAR / 2;
+        let (mut engine, _messages) = engine_upgraded_at(
+            handoff_track(0, 24, 16),
+            Some(handoff_track(1, 24, 16)),
+            upgrade_at,
+        );
+        let (frames, events) = render_until_event(&mut engine, 2 * BAR);
+        assert_eq!(upgrade_at + frames, 40 * BAR, "solo handoff at EOF");
+        assert!(
+            matches!(
+                events.as_slice(),
+                [EngineEvent::TrackStarted { index: 1, .. }]
+            ),
+            "{events:?}"
+        );
+        assert!(!engine.awaiting_next_at_outro);
+    }
+
+    #[test]
+    fn full_track_adopted_exactly_at_a_one_bar_outro_still_fades() {
+        // The outro wait needs two bars, so it must not take over at the outro start itself.
+        let (mut engine, _messages) = engine_upgraded_at(
+            handoff_track(0, 24, 1),
+            Some(handoff_track(1, 24, 16)),
+            24 * BAR,
+        );
+        assert_eq!(automatic_transition_start(&mut engine, 24 * BAR), 24 * BAR);
     }
 
     #[test]

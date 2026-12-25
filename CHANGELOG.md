@@ -22,6 +22,7 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- A first track whose full preparation arrives after playback has entered its outro now hands over on the next bar line, with a crossfade that fits the remaining bars. When the next track was already prepared, the crossfade used to start at once, off the bar line and planned for the whole outro. With too few bars left for a crossfade, the next track starts when this one ends.
 - Going back no longer loses prepared tracks. Restarting the track during the first crossfade, or jumping back to the previous intro, made the engine skip one or two upcoming tracks, and every later track then started without a crossfade. Engines created with `new_forward_only` were not affected.
 - The first track no longer goes silent when its full preparation outlasts the 20-second preview, as on the HiBy R4. The loader times the preview, and when the full track would not be ready in time at twice that rate, it first sends a longer bridge preview. The bridge stays on the first track and is still replaced by the full track. Recording first-live provenance keeps the two original stages, so replays regenerate exactly.
 - A first-track preview that runs out before its full track arrives no longer starts the automatic transition at the preview's end. The preview's end was taken as the outro, and the next track joined minutes early once it was ready.
