@@ -18,7 +18,7 @@ stale caller assumptions is not a product proof.
 
 Every change to covered code from the anchor through `ec270b0` has been read.
 The anchor stays because two parts of `Engine::new_forward_only`, which the
-player uses for normal playback, are outside both TLC models:
+player uses for normal playback, are outside the navigation and first-live models:
 
 - It discards outgoing PCM in `push_history` and returns slots through
   `release_outgoing_slot`. The models' history, Prev and permit results
@@ -27,7 +27,9 @@ player uses for normal playback, are outside both TLC models:
   as a growing `Ready`/`Extend` series. The models publish a later track once,
   already complete.
 
-Native regressions are the only evidence for both until a model covers them.
+The hand-off models below cover the slot count of the first and the growing next
+track of the second. Native regressions remain the only evidence for PCM
+identity and for which `Extend` reaches which buffer.
 
 ## Covered promises
 
@@ -273,8 +275,27 @@ budget. The `future_update_after_outro` regressions cover abort, commit and
 last-track append, reduced full plans, and a solo EOF handoff when no fade pair
 fits. The delayed wait remains until that occurrence ends.
 
-Neither TLC model includes automatic outro waiting or phase workers. These
-native regressions check that adapter; the models do not prove this lifecycle.
+## Hand-off and preparation slots
+
+```sh
+python3 -B verification/check_manual_navigation.py --model hand-off
+```
+
+`AutoHandoff.tla` models the outro wait, the future fence, the phase worker and
+solo starts. Compare it with `maybe_start_or_update_transition`,
+`try_begin_delayed_transition`, `begin_transition`, `start_first`,
+`resume_future_adoption`, `kick_phase_align_if_needed`, `poll_phase_align` and
+every writer of `awaiting_next_at_outro`, `outro_anchor` and the phase fields.
+`PreparationSlots.tla` models permits. Compare it with `push_history`,
+`release_outgoing_slot`, `arm_third_permit_if_needed`, `abort_active_transition`,
+`push_front_next`, `execute_jump`, `commit_future_update`, the surplus branch of
+`drain_loader` and every caller of `release_permit`.
+
+`KNOWN_FINDINGS` in the runner lists the rules that the product breaks today.
+An expected counterexample there is an open bug, not a pass. When a fix lands,
+flip its constant in the committed configuration and remove the entry.
+`verification/README.md` owns the bounds, the charts and the excluded behavior.
+Keep the native regressions above: the models use bars, not frames or PCM.
 
 ## Limits and result record
 

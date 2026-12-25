@@ -253,11 +253,16 @@ jobs:
         run: python3 -B verification/check_manual_navigation.py --setup
       - name: Check navigation ordering and counterexamples
         run: python3 -B verification/check_manual_navigation.py --output /tmp/manual-navigation-proof
+      - name: Check automatic hand-off and preparation slots
+        if: always()
+        run: python3 -B verification/check_manual_navigation.py --model hand-off --output /tmp/hand-off-proof
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: manual-navigation-proof
-          path: /tmp/manual-navigation-proof/
+          path: |
+            /tmp/manual-navigation-proof/
+            /tmp/hand-off-proof/
           if-no-files-found: error
 
   first-live-proof:

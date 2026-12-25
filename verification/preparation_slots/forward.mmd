@@ -1,0 +1,39 @@
+---
+title: "Prepared tracks held by the engine"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: fade
+    lg1: one
+    lg2: edge
+  }
+  class lg0 purple
+  class lg1 blue
+  class lg2 tan
+  s0: Nothing playing
+  s1: One track, next not ready
+  s2: Crossfade, next not ready
+  s3: One track, next ready
+  s4: Crossfade, next ready
+  s5: Every track played
+  [*] --> s0
+  s0 --> s1: a prepared track starts
+  s1 --> s0: the track ends
+  s1 --> s2: you restart the track
+  s2 --> s1: the crossfade ends
+  s1 --> s3: a prepared track arrives
+  s3 --> s4: you restart the track
+  s3 --> s1: the track ends or you jump to the next intro
+  s3 --> s2: the outro starts or you skip
+  s2 --> s4: a prepared track arrives
+  s4 --> s3: the crossfade ends
+  s4 --> s1: you jump to the next intro
+  s4 --> s2: you skip
+  s0 --> s5: the queue runs out
+  s1 --> s5: the track ends
+  class s0 tan
+  class s1 blue
+  class s2 purple
+  class s3 blue
+  class s4 purple
+  class s5 tan

@@ -367,7 +367,7 @@ removes it and must fail `repeated_track_extensions_follow_their_own_pcm`.
 
 A preview or bridge awaiting its full track never starts, arms or resumes the
 automatic outro transition: its markers end at the preview's end, not the
-track's outro. That is outside both models; the `first_live_outro_wait` Engine
+track's outro. That is outside this model; the `first_live_outro_wait` Engine
 mutation removes the guard and must fail
 `preview_end_before_upgrade_does_not_arm_the_outro_transition`.
 Transport-assumption diagnostics separately inject duplicate Ready, duplicate
@@ -388,3 +388,47 @@ recorded replay is covered by native tests, not this loader model. It does not
 prove sound quality, click freedom, OS/device timing, progress with permanent
 worker loss, unlimited inputs/replacements, arbitrary head-queue occupancy or
 PCM authenticity. TLC fingerprint collision estimates remain in its logs.
+
+## Automatic hand-off and preparation slots
+
+Two smaller models cover engine state that no single type names. Both follow
+`funkot-core/src/engine.rs`, and one command checks them:
+
+```sh
+python3 -B verification/check_manual_navigation.py --model hand-off
+```
+
+| Model | What it covers | Charts |
+|---|---|---|
+| `auto_handoff/AutoHandoff.tla` | How the playing track hands over by itself: the outro wait, a queue frozen by a future update, the phase worker, solo starts, and tracks that arrive as growing previews | [hand-off](auto_handoff/chart.mmd), [beat alignment](auto_handoff/alignment.mmd) |
+| `preparation_slots/PreparationSlots.tla` | Which prepared tracks the engine holds and how many more it lets the loader prepare | [with history](preparation_slots/chart.mmd), [forward-only](preparation_slots/forward.mmd) |
+
+The committed `AutoHandoff.cfg` and `PreparationSlots.cfg` describe the product,
+which breaks two rules in each model:
+
+| Issue | Rules | Repair that the model accepts |
+|---|---|---|
+| [#103](https://github.com/yasuyuki/funkot-autodj/issues/103) | `FadeStartsOnBar`, `FadePlansRemainingBars` | `WaitAfterUpgrade = TRUE` |
+| [#102](https://github.com/yasuyuki/funkot-autodj/issues/102) | `NoPreparedTrackDiscarded`, `NextSlotIsRefilled` | `QueueSurplus = TRUE` |
+
+The command requires those counterexamples, requires every other rule to hold,
+and requires every rule to hold with the repair. A product fix therefore flips
+the constant and removes its `KNOWN_FINDINGS` entry in the same change. The
+forward-only engine keeps every slot rule. Variants that undo the fixes of #49,
+#50 and #51, and one that keeps the forward-only loan, must each fail.
+
+A half bar is the smallest step of `AutoHandoff`, and an outro has three bars.
+Manual fades and the revocation of the next track are single steps there;
+`ManualNavigation.tla` covers how a manual plan is accepted. The model leaves out
+a fade longer than the next track's body, preparation failures and `stop`.
+`PreparationSlots` leaves out head-only prefetch and previews, which use no extra
+slot. It also treats draining the loader and starting a waiting track as one step.
+In the product a second `Ready` can arrive between the two `drain_loader` calls
+of one `render`, only if the loader's 50 ms retry falls there.
+
+After changing a model, redraw its charts with `/statechart`: `Chart.cfg` with
+`view.mjs` gives `chart.mmd`, `AlignmentChart.cfg` with `alignment-view.mjs`
+gives `alignment.mmd`, and `ForwardChart.cfg` with `view.mjs` gives `forward.mmd`.
+The charts use fewer tracks than the check. `Chart.cfg` of the slots also leaves
+out revocation, queue replacement and failed preparation. Record results in
+[#101](https://github.com/yasuyuki/funkot-autodj/issues/101).

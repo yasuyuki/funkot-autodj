@@ -1,0 +1,74 @@
+---
+title: "Automatic hand-off"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: normal
+    lg1: frozen
+    lg2: wrong
+    lg3: Breaks FadePlansRemainingBars or FadeStartsOnBar in some cases
+    lg4: Path to the FadePlansRemainingBars or FadeStartsOnBar bug
+  }
+  class lg0 blue
+  class lg1 purple
+  class lg2 orange
+  class lg3 mayBreak
+  class lg4 bugPath
+  s0: Nothing playing
+  s1: Nothing playing, queue frozen by an edit
+  s2: Main part
+  s3: Main part, queue frozen by an edit
+  s4: Outro reached
+  s5: Outro, track still being prepared
+  s6: Outro, waiting to hand off
+  s7: Outro, queue frozen by an edit
+  s8: Playback finished
+  s9: Crossfade
+  s10: Crossfade off the bar line
+  [*] --> s0
+  s0 --> s0: the next track arrives
+  s0 --> s1: you edit the queue
+  s0 --> s2: a track is ready
+  s1 --> s0: the edit is saved or dropped
+  s2 --> s3: you edit the queue
+  s2 --> s2: the next track arrives or the track plays on
+  s3 --> s2: the edit is saved or dropped
+  s2 --> s4: the outro starts
+  s2 --> s5: the outro starts
+  s3 --> s7: the outro starts
+  s4 --> s6: the next track is not ready
+  s5 --> s6: the rest of the track arrives
+  s0 --> s8: the last track ends
+  s4 --> s9: the next track is ready
+  s5 --> s4: the rest of the track arrives
+  s5 --> s5: the track plays on
+  s4 --> s7: you edit the queue
+  s7 --> s6: the edit is saved or dropped
+  s6 --> s9: a bar line comes with two bars or more left
+  s6 --> s7: you edit the queue
+  s4 --> s10: the next track was ready before the rest of this one arrived
+  s9 --> s2: the crossfade ends
+  s6 --> s0: the track ends with nothing ready
+  s6 --> s2: the track ends and the next one starts alone
+  s4 --> s8: the last track ends
+  s6 --> s8: the last track ends
+  s8 --> s1: you edit the queue
+  s1 --> s8: the edit is saved or dropped
+  classDef mayBreak fill:#fff3e6,stroke:#e8730c,stroke-width:2.5px,color:#b85a06
+  class s0 blue
+  class s0 bugPath
+  class s1 purple
+  class s2 blue
+  class s2 bugPath
+  class s3 purple
+  class s4 blue
+  class s4 bugPath
+  class s5 blue
+  class s5 bugPath
+  class s6 blue
+  class s7 purple
+  class s8 blue
+  class s9 blue
+  class s10 orange
+  class s10 mayBreak
+  class s10 bugPath

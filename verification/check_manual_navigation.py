@@ -88,9 +88,58 @@ def run_tlc(tree, out, java, jar, label, cfg, started, violation=None, module="m
             "generated": generated, "distinct": distinct, "pending": pending}
 
 
+# The committed configurations describe the product, which breaks these rules today.
+# A fix flips the constant in its configuration and removes the entry.
+KNOWN_FINDINGS = {
+    "auto_handoff/AutoHandoff": ("WaitAfterUpgrade", ("FadeStartsOnBar", "FadePlansRemainingBars")),
+    "preparation_slots/PreparationSlots": ("QueueSurplus", ("NoPreparedTrackDiscarded", "NextSlotIsRefilled")),
+}
+
+
+def replaced(cfg, old, new):
+    if cfg.count(old) != 1:
+        raise RuntimeError("configuration edit no longer matches: " + old)
+    return cfg.replace(old, new)
+
+
+def check_hand_off(tree, out, java, jar, started):
+    result = {"holds": {}, "known_findings": {}, "repaired": {}, "sensitivity": {}}
+    repaired = {}
+    for module, (constant, broken) in KNOWN_FINDINGS.items():
+        name = module.split("/")[0]
+        cfg = (tree / ("verification/" + module + ".cfg")).read_text()
+        rules = re.search(r"INVARIANTS (.*)", cfg).group(0)
+        holding = " ".join(word for word in rules.split() if word not in broken)
+        result["holds"][name] = run_tlc(tree, out, java, jar, name + "-holds",
+                                        replaced(cfg, rules, holding), started, module=module)
+        for rule in broken:
+            result["known_findings"][rule] = run_tlc(
+                tree, out, java, jar, name + "-" + rule, replaced(cfg, rules, "INVARIANTS " + rule),
+                started, "Invariant " + rule + " is violated", module=module)
+        repaired[module] = replaced(cfg, constant + " = FALSE", constant + " = TRUE")
+        result["repaired"][name] = run_tlc(tree, out, java, jar, name + "-repaired",
+                                           repaired[module], started, module=module)
+    slots = "preparation_slots/PreparationSlots"
+    forward = replaced((tree / ("verification/" + slots + ".cfg")).read_text(),
+                       "Histories = {TRUE, FALSE}", "Histories = {FALSE}")
+    result["holds"]["forward_only"] = run_tlc(tree, out, java, jar, "forward-only", forward, started,
+                                              module=slots)
+    handoff = "auto_handoff/AutoHandoff"
+    for label, module, cfg, constant, rule in (
+        ("solo_start_keeps_wait_49", handoff, repaired[handoff], "ClearOnSoloStart", "WaitBelongsToThisOutro"),
+        ("solo_decision_forgotten_50", handoff, repaired[handoff], "KeepSoloDecision", "FadeStartsOnBar"),
+        ("freeze_loses_wait_51", handoff, repaired[handoff], "RestoreWait", "FadeStartsOnBar"),
+        ("forward_keeps_loan", slots, forward, "ForwardReturnsLoan", "NoPreparedTrackDiscarded"),
+    ):
+        result["sensitivity"][label] = run_tlc(
+            tree, out, java, jar, label, replaced(cfg, constant + " = TRUE", constant + " = FALSE"),
+            started, "Invariant " + rule + " is violated", module=module)
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", choices=("navigation", "first-live"), default="navigation")
+    parser.add_argument("--model", choices=("navigation", "first-live", "hand-off"), default="navigation")
     parser.add_argument("--setup", action="store_true", help="download the fixed TLC jar and check its hash")
     parser.add_argument("--jar", type=Path, default=Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "funkot-verification/tla2tools-1.7.4.jar")
     parser.add_argument("--java", default="java", help="Java 21 executable")
@@ -148,6 +197,13 @@ def main():
                            "verification/first_live/FirstLiveRobust.cfg",
                            "verification/first_live/FirstLiveTransport.cfg",
                            "verification/check_manual_navigation.py")
+            elif args.model == "hand-off":
+                sources = ("funkot-core/src/engine.rs", "funkot-core/src/lib.rs",
+                           "verification/auto_handoff/AutoHandoff.tla",
+                           "verification/auto_handoff/AutoHandoff.cfg",
+                           "verification/preparation_slots/PreparationSlots.tla",
+                           "verification/preparation_slots/PreparationSlots.cfg",
+                           "verification/check_manual_navigation.py")
             summary["sources"] = {name: sha256(tree / name) for name in sources}
             if args.model == "navigation":
                 cfg = (tree / "verification/manual_navigation/ManualNavigation.cfg").read_text()
@@ -169,6 +225,8 @@ def main():
                     mutated = mutation_cfg.replace(anchor, constant + " = FALSE")
                     summary["sensitivity"][label] = run_tlc(tree, out, args.java, jar, label, mutated,
                                                            started, violation)
+            elif args.model == "hand-off":
+                summary.update(check_hand_off(tree, out, args.java, jar, started))
             else:
                 configs = {name: (tree / ("verification/first_live/" + filename)).read_text()
                            for name, filename in (("model", "FirstLive.cfg"),

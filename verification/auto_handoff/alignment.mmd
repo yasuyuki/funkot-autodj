@@ -1,0 +1,35 @@
+---
+title: "Beat alignment of the next hand-off"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: Breaks FadePlansRemainingBars or FadeStartsOnBar in some cases
+    lg1: Path to the FadePlansRemainingBars or FadeStartsOnBar bug
+  }
+  class lg0 mayBreak
+  class lg1 bugPath
+  s0: No pair to align
+  s1: Pair known
+  s2: Being computed for this pair
+  s3: Ready for this pair
+  s4: Not started during a crossfade
+  [*] --> s0
+  s0 --> s0: the next track arrives or the next track starts alone
+  s0 --> s1: the next track arrives
+  s1 --> s2: the worker starts
+  s1 --> s1: the track plays on or more of either track arrives
+  s2 --> s3: the worker answers
+  s2 --> s1: more of either track arrives
+  s1 --> s4: the crossfade starts
+  s3 --> s1: more of either track arrives
+  s2 --> s4: the crossfade starts
+  s4 --> s0: the crossfade ends
+  s3 --> s4: the crossfade starts
+  s1 --> s0: the next track starts alone
+  s2 --> s0: the next track starts alone
+  s3 --> s0: the next track starts alone
+  classDef mayBreak fill:#fff3e6,stroke:#e8730c,stroke-width:2.5px,color:#b85a06
+  class s0 bugPath
+  class s1 bugPath
+  class s4 mayBreak
+  class s4 bugPath
