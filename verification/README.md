@@ -404,17 +404,12 @@ python3 -B verification/check_manual_navigation.py --model hand-off
 | `preparation_slots/PreparationSlots.tla` | Which prepared tracks the engine holds and how many more it lets the loader prepare | [with history](preparation_slots/chart.mmd), [forward-only](preparation_slots/forward.mmd) |
 
 The committed `AutoHandoff.cfg` and `PreparationSlots.cfg` describe the product.
-Every rule of `PreparationSlots` holds. The product breaks two rules of `AutoHandoff`:
-
-| Issue | Rules | Repair that the model accepts |
-|---|---|---|
-| [#103](https://github.com/yasuyuki/funkot-autodj/issues/103) | `FadeStartsOnBar`, `FadePlansRemainingBars` | `WaitAfterUpgrade = TRUE` |
-
-The command requires those counterexamples, requires every other rule to hold,
-and requires every rule to hold with the repair. A product fix therefore flips
-the constant and removes its `KNOWN_FINDINGS` entry in the same change. Variants
-that undo the fixes of #49, #50, #51 and #102, and one that keeps the
-forward-only loan, must each fail.
+Every rule of both models holds. A rule that the product breaks goes into
+`KNOWN_FINDINGS` with the constant that repairs it. The command then requires
+its counterexample, requires every other rule to hold, and requires every rule
+to hold with the repair. A product fix flips the constant and removes the entry
+in the same change. Variants that undo the fixes of #49, #50, #51, #102 and
+#103, and one that keeps the forward-only loan, must each fail.
 
 `head_queue` has no limit of its own in the product. The model keeps one track
 there and sets `dropped` when a second arrives, so the passing check also shows

@@ -8,7 +8,7 @@ CONSTANTS
   Tracks,             \* occurrences the source can deliver
   Arrivals,           \* how much of a track is prepared when the engine first receives it
   MaxEdits,           \* queue edits the host can start
-  WaitAfterUpgrade,   \* FALSE is the product: a full track adopted past its outro does not wait for a bar line
+  WaitAfterUpgrade,   \* FALSE reproduces #103
   RestoreWait,        \* FALSE reproduces #51
   KeepSoloDecision,   \* FALSE reproduces #50
   ClearOnSoloStart,   \* FALSE reproduces #49

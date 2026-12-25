@@ -88,11 +88,9 @@ def run_tlc(tree, out, java, jar, label, cfg, started, violation=None, module="m
             "generated": generated, "distinct": distinct, "pending": pending}
 
 
-# The committed configurations describe the product, which breaks these rules today.
+# Rules that the product breaks today, as module: (constant that repairs it, rules).
 # A fix flips the constant in its configuration and removes the entry.
-KNOWN_FINDINGS = {
-    "auto_handoff/AutoHandoff": ("WaitAfterUpgrade", ("FadeStartsOnBar", "FadePlansRemainingBars")),
-}
+KNOWN_FINDINGS = {}
 
 
 def replaced(cfg, old, new):
@@ -118,17 +116,25 @@ def check_hand_off(tree, out, java, jar, started):
         repaired[module] = replaced(cfg, constant + " = FALSE", constant + " = TRUE")
         result["repaired"][name] = run_tlc(tree, out, java, jar, name + "-repaired",
                                            repaired[module], started, module=module)
+    handoff = "auto_handoff/AutoHandoff"
+    if handoff not in KNOWN_FINDINGS:
+        repaired[handoff] = (tree / ("verification/" + handoff + ".cfg")).read_text()
+        result["holds"]["auto_handoff"] = run_tlc(tree, out, java, jar, "auto_handoff-holds", repaired[handoff],
+                                                  started, module=handoff)
     slots = "preparation_slots/PreparationSlots"
     slots_cfg = (tree / ("verification/" + slots + ".cfg")).read_text()
     result["holds"]["preparation_slots"] = run_tlc(tree, out, java, jar, "slots-holds", slots_cfg, started,
                                                    module=slots)
     forward = replaced(slots_cfg, "Histories = {TRUE, FALSE}", "Histories = {FALSE}")
     refill = replaced(slots_cfg, re.search(r"INVARIANTS (.*)", slots_cfg).group(0), "INVARIANTS NextSlotIsRefilled")
-    handoff = "auto_handoff/AutoHandoff"
+    plans = replaced(repaired[handoff], re.search(r"INVARIANTS (.*)", repaired[handoff]).group(0),
+                     "INVARIANTS FadePlansRemainingBars")
     for label, module, cfg, constant, rule in (
         ("solo_start_keeps_wait_49", handoff, repaired[handoff], "ClearOnSoloStart", "WaitBelongsToThisOutro"),
         ("solo_decision_forgotten_50", handoff, repaired[handoff], "KeepSoloDecision", "FadeStartsOnBar"),
         ("freeze_loses_wait_51", handoff, repaired[handoff], "RestoreWait", "FadeStartsOnBar"),
+        ("upgrade_skips_wait_103", handoff, repaired[handoff], "WaitAfterUpgrade", "FadeStartsOnBar"),
+        ("upgrade_plans_whole_outro_103", handoff, plans, "WaitAfterUpgrade", "FadePlansRemainingBars"),
         ("surplus_discarded_102", slots, slots_cfg, "QueueSurplus", "NoPreparedTrackDiscarded"),
         ("surplus_starves_next_102", slots, refill, "QueueSurplus", "NextSlotIsRefilled"),
         ("forward_keeps_loan", slots, forward, "ForwardReturnsLoan", "NoPreparedTrackDiscarded"),
