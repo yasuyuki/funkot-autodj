@@ -560,7 +560,7 @@ fn reclaim(dir: &Directory, receipts: &Directory, side: &str, c: &mut Claim) -> 
     dir.revalidate()?;
     #[cfg(windows)]
     {
-        return windows::reclaim(dir, receipts, side, c);
+        windows::reclaim(dir, receipts, side, c)
     }
     #[cfg(not(windows))]
     {
@@ -660,7 +660,7 @@ impl Directory {
     fn open(path: &Path, repo: &Path) -> io::Result<Self> {
         #[cfg(windows)]
         {
-            return windows::directory(path, repo, false);
+            windows::directory(path, repo, false)
         }
         #[cfg(not(any(target_os = "linux", windows)))]
         {
@@ -834,7 +834,7 @@ impl Directory {
         );
         #[cfg(windows)]
         {
-            return windows::lock(self, &name);
+            windows::lock(self, &name)
         }
         #[cfg(not(windows))]
         let file = nofollow()
@@ -861,7 +861,7 @@ impl Directory {
     fn persist(&self, side: &str, claim: &Claim, create: bool) -> io::Result<()> {
         #[cfg(windows)]
         {
-            return windows::persist(self, side, claim, create);
+            windows::persist(self, side, claim, create)
         }
         #[cfg(not(windows))]
         {

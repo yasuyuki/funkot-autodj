@@ -330,7 +330,7 @@ jobs:
       # The Linux clippy step never compiles the Windows-only unsafe code.
       - name: cargo clippy --locked --workspace --all-targets
         env: { CARGO_PROFILE_RELEASE_LTO: "false" }
-        run: cargo clippy --locked --workspace --all-targets --release
+        run: cargo clippy --locked --workspace --all-targets --release -- -D warnings
       - name: cargo test --locked cache and ownership unit tests
         env: { CARGO_PROFILE_RELEASE_LTO: "false" }
         run: |
